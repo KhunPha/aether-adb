@@ -2,6 +2,8 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
   extractReadableStoryFromHtml,
+  extractSocialMetaFromHtml,
+  extractYouTubeVideoId,
   generateCohesiveStoryboard,
   generateStoryboardFromIdea
 } from '../server/storyboard/storyGenerator.js';
@@ -90,4 +92,40 @@ test('generateCohesiveStoryboard automatically expands a short 1-sentence premis
   assert.equal(sb.totalParts, 5);
   const uniqueNarrations = new Set(sb.scenes.map((s) => s.narration));
   assert.equal(uniqueNarrations.size, 5);
+});
+
+test('extractYouTubeVideoId parses watch, shorts, youtu.be, and embed URLs', () => {
+  assert.equal(extractYouTubeVideoId(new URL('https://www.youtube.com/watch?v=dQw4w9WgXcQ')), 'dQw4w9WgXcQ');
+  assert.equal(extractYouTubeVideoId(new URL('https://youtu.be/abc123XYZ')), 'abc123XYZ');
+  assert.equal(extractYouTubeVideoId(new URL('https://www.youtube.com/shorts/short999')), 'short999');
+  assert.equal(extractYouTubeVideoId(new URL('https://www.youtube.com/embed/emb456')), 'emb456');
+});
+
+test('extractSocialMetaFromHtml extracts TikTok/Instagram social reference for storyboard expansion', async () => {
+  const html = `
+    <html>
+      <head>
+        <meta property="og:title" content="The Clockwork Fox" />
+        <meta property="og:description" content="A tiny brass fox repairs a frozen sky train before sunrise #animation #steampunk" />
+        <meta property="og:image" content="https://cdn.example.com/fox.jpg" />
+      </head>
+      <body><div>Video player</div></body>
+    </html>
+  `;
+  const ref = extractSocialMetaFromHtml(html, 'https://www.tiktok.com/@creator/video/123456');
+  assert.ok(ref);
+  assert.equal(ref.platform, 'TikTok');
+  assert.equal(ref.isSocialReference, true);
+  assert.ok(ref.text.includes('A tiny brass fox repairs a frozen sky train'));
+  assert.deepEqual(ref.imageUrls, ['https://cdn.example.com/fox.jpg']);
+
+  const sb = await generateCohesiveStoryboard({
+    title: ref.title,
+    storyText: ref.text,
+    sourceUrl: ref.sourceUrl,
+    targetDurationSec: 40,
+    clipDurationSec: 8
+  });
+  assert.equal(sb.totalParts, 5);
+  assert.equal(new Set(sb.scenes.map((s) => s.narration)).size, 5);
 });

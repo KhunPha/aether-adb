@@ -6,7 +6,7 @@ import path from 'node:path';
 import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
 import { FlowRunner } from '../server/storyboard/flowRunner.js';
-import { generateCohesiveStoryboard } from '../server/storyboard/storyGenerator.js';
+import { generateCohesiveStoryboard, sanitizeGoogleFlowPrompt } from '../server/storyboard/storyGenerator.js';
 import { StoryVideoRenderer } from '../server/publisher/storyVideoRenderer.js';
 import { resolveFfmpegPath } from '../server/publisher/videoProcessor.js';
 
@@ -385,4 +385,116 @@ test('FlowRunner auto-jumps into next part via Extend (>>) and downloads clip vi
   // Verify clip detail Download + Extend were tapped between Part 1 and Part 2
   assert.ok(taps.some((t) => t.screen === 'more_menu' && t.x === 627 && t.y === 560));
   assert.ok(taps.some((t) => t.screen === 'clip_detail' && t.x === 660 && t.y === 1510));
+});
+
+test('FlowRunner Extend recovers if Download BACK exits detail view and polls for Extend EditText', async () => {
+  let view = 'detail';
+  let editAppeared = false;
+  const taps = [];
+
+  const mockAdb = {
+    async getResolution() {
+      return { width: 1080, height: 1920 };
+    },
+    async tap(_s, x, y) {
+      taps.push({ x, y });
+      if (view === 'grid' && x === 500) view = 'detail';
+      else if (view === 'detail' && x === 950 && y === 120) view = 'more_menu';
+      else if (view === 'detail' && x === 780 && y === 1700) {
+        view = 'extend_sheet';
+        editAppeared = true;
+      }
+      return { x, y };
+    },
+    async keyevent(_s, key) {
+      if (key === 'BACK' && view === 'more_menu') {
+        view = 'grid';
+      }
+      return {};
+    },
+    async dumpUiHierarchy() {
+      if (view === 'grid') {
+        return {
+          flatNodes: [
+            {
+              uid: 'tile1',
+              contentDesc: 'Part 1, 1 item',
+              clickable: true,
+              enabled: true,
+              rect: { x: 100, y: 300, width: 800, height: 600 },
+              center: { x: 500, y: 600 }
+            }
+          ]
+        };
+      }
+      if (view === 'detail') {
+        return {
+          flatNodes: [
+            {
+              uid: 'more',
+              contentDesc: 'More options',
+              clickable: true,
+              enabled: true,
+              rect: { x: 900, y: 80, width: 100, height: 80 },
+              center: { x: 950, y: 120 }
+            },
+            {
+              uid: 'ext',
+              text: 'Extend >>',
+              contentDesc: '',
+              clickable: true,
+              enabled: true,
+              rect: { x: 680, y: 1650, width: 200, height: 100 },
+              center: { x: 780, y: 1700 }
+            }
+          ]
+        };
+      }
+      if (view === 'more_menu') {
+        return { flatNodes: [] };
+      }
+      if (view === 'extend_sheet') {
+        return {
+          flatNodes: [
+            {
+              uid: 'edit',
+              className: 'android.widget.EditText',
+              shortClass: 'EditText',
+              text: '',
+              clickable: true,
+              enabled: true,
+              rect: { x: 50, y: 1400, width: 900, height: 100 },
+              center: { x: 500, y: 1450 }
+            }
+          ]
+        };
+      }
+      return { flatNodes: [] };
+    }
+  };
+
+  const runner = new FlowRunner({ adbClient: mockAdb });
+  const tile = {
+    contentDesc: 'Part 1, 1 item',
+    rect: { x: 100, y: 300, width: 800, height: 600 },
+    center: { x: 500, y: 600 }
+  };
+  const res = await runner._jumpToNextPartViaExtend('dev-1', tile, {
+    autoDownloadClips: true,
+    autoExtendNext: true
+  });
+
+  assert.equal(res.extended, true);
+  assert.equal(editAppeared, true);
+  assert.ok(taps.filter((t) => t.x === 500).length >= 2);
+});
+
+test('sanitizeGoogleFlowPrompt removes third-party brand names like Pixar, Disney, YouTube, TikTok', () => {
+  const cleaned = sanitizeGoogleFlowPrompt(
+    '3D Pixar-style Cinematic Animation inspired by Disney and YouTube @creator #animation'
+  );
+  assert.ok(!/pixar/i.test(cleaned));
+  assert.ok(!/disney/i.test(cleaned));
+  assert.ok(!/youtube/i.test(cleaned));
+  assert.ok(cleaned.includes('stylized 3D'));
 });

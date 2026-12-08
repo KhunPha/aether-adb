@@ -237,7 +237,7 @@ export async function parseStoryboardOrStoryFile({
   title = '',
   targetDurationSec = 180,
   clipDurationSec = 8,
-  style = '3D Pixar-style Cinematic Animation, expressive animated characters, rich stylized lighting, vibrant colors, smooth fluid motion',
+  style = '3D Stylized Cinematic Animation, expressive animated characters, rich stylized lighting, vibrant colors, smooth fluid motion',
   aspectRatio = '16:9',
   characterAnchor = '',
   worldAnchor = '',
@@ -266,7 +266,7 @@ export async function parseStoryboardOrStoryFile({
       const scenesArr = Array.isArray(parsed) ? parsed : Array.isArray(parsed.scenes) ? parsed.scenes : null;
       if (scenesArr && scenesArr.length > 0) {
         const finalTitle = title.trim() || parsed.title || baseTitle;
-        const finalStyle = style || parsed.style || '3D Pixar-style Cinematic Animation, expressive animated characters, rich stylized lighting, vibrant colors, smooth fluid motion';
+        const finalStyle = style || parsed.style || '3D Stylized Cinematic Animation, expressive animated characters, rich stylized lighting, vibrant colors, smooth fluid motion';
         const finalAspect = aspectRatio || parsed.aspectRatio || '16:9';
         const finalChar = characterAnchor || parsed.characterAnchor || `Main animated characters from ${finalTitle}`;
         const finalWorld = worldAnchor || parsed.worldAnchor || `Cinematic animated world of ${finalTitle}`;
@@ -406,7 +406,7 @@ export async function parseStoryboardOrStoryFile({
   const structured = tryParseStructuredTxt(raw);
   if (structured.isStructured) {
     const finalTitle = title.trim() || structured.title || baseTitle;
-    const finalStyle = style || structured.style || '3D Pixar-style Cinematic Animation, expressive animated characters, rich stylized lighting, vibrant colors, smooth fluid motion';
+    const finalStyle = style || structured.style || '3D Stylized Cinematic Animation, expressive animated characters, rich stylized lighting, vibrant colors, smooth fluid motion';
     const finalAspect = aspectRatio || structured.aspectRatio || '16:9';
     const finalChar = characterAnchor || structured.characterAnchor || `Main animated characters from ${finalTitle}`;
     const finalWorld = worldAnchor || structured.worldAnchor || `Cinematic animated world of ${finalTitle}`;

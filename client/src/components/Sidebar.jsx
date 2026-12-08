@@ -15,13 +15,15 @@ import {
   Usb,
   Clapperboard,
   Shield,
-  Share2
+  Share2,
+  Sparkles
 } from 'lucide-react';
 
 const NAV_ITEMS = [
   { id: 'studio', label: 'Device Studio', icon: Smartphone, desc: 'Live screen & auto-scroll' },
   { id: 'flow', label: 'Google Flow Story', icon: Clapperboard, desc: '3-min video storyboard' },
   { id: 'publish', label: 'Auto-Post Social', icon: Share2, desc: 'YT, FB (Full) & TikTok (Short)' },
+  { id: 'google-ai', label: 'Google AI Toolkit', icon: Sparkles, desc: 'Pro/Ultra SKU & Frida check' },
   { id: 'root', label: 'Root & Files', icon: Shield, desc: 'Root ADB, files, APK, rec' },
   { id: 'automation', label: 'Automation', icon: Workflow, desc: 'Scalable flow builder' },
   { id: 'fleet', label: 'Fleet & MuMu', icon: Layers, desc: 'Multi-device & VMs' },

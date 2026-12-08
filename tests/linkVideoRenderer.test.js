@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs/promises';
-import { StoryVideoRenderer } from '../server/publisher/storyVideoRenderer.js';
+import { StoryVideoRenderer, detectVoiceForText } from '../server/publisher/storyVideoRenderer.js';
 import { generateCohesiveStoryboard } from '../server/storyboard/storyGenerator.js';
 
 test('StoryVideoRenderer generates narrated Full MP4 and 9:16 TikTok Short MP4 from storyboard without video upload', async () => {
@@ -45,4 +45,13 @@ test('StoryVideoRenderer generates narrated Full MP4 and 9:16 TikTok Short MP4 f
   // Clean up test outputs in data/media
   await fs.rm(finalJob.fullVideoPath, { force: true });
   await fs.rm(finalJob.shortVideoPath, { force: true });
+});
+
+test('detectVoiceForText auto-detects Khmer and other languages or respects explicit voice', () => {
+  assert.equal(detectVoiceForText('រឿងព្រេងខ្មែរ អំពីប្រាសាទបុរាណ', 'auto'), 'km-KH-SreymomNeural');
+  assert.equal(detectVoiceForText('เรื่องราวของนักผจญภัย', 'auto'), 'th-TH-PremwadeeNeural');
+  assert.equal(detectVoiceForText('Câu chuyện kỳ diệu về thành phố', 'auto'), 'vi-VN-HoaiMyNeural');
+  assert.equal(detectVoiceForText('神秘的古代城堡故事', 'auto'), 'zh-CN-XiaoxiaoNeural');
+  assert.equal(detectVoiceForText('Ancient castle in the clouds', 'auto'), 'en-US-AndrewMultilingualNeural');
+  assert.equal(detectVoiceForText('Ancient castle in the clouds', 'km-KH-PisethNeural'), 'km-KH-PisethNeural');
 });

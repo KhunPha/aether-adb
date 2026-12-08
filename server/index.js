@@ -11,6 +11,7 @@ import { AutoScroller } from './automation/autoScroller.js';
 import { FlowRunner } from './storyboard/flowRunner.js';
 import { SocialPublisher } from './publisher/socialPublisher.js';
 import { StoryVideoRenderer } from './publisher/storyVideoRenderer.js';
+import { GoogleAiManager } from './googleAi/googleAiManager.js';
 import { createApp } from './appFactory.js';
 
 const PORT = Number(process.env.PORT || 3456);
@@ -43,6 +44,7 @@ async function main() {
   const flowRunner = new FlowRunner({ adbClient });
   const socialPublisher = new SocialPublisher({ adbClient });
   const storyVideoRenderer = new StoryVideoRenderer();
+  const googleAiManager = new GoogleAiManager({ adbClient });
 
   const app = createApp({
     adbClient,
@@ -53,6 +55,7 @@ async function main() {
     flowRunner,
     socialPublisher,
     storyVideoRenderer,
+    googleAiManager,
     store
   });
 
@@ -96,7 +99,11 @@ async function main() {
     broadcast({ type: 'video_gen', ...status });
   });
 
-  wss.on('connection', (ws) => {
+  googleAiManager.on('update', (status) => {
+    broadcast({ type: 'google_ai', ...status });
+  });
+
+  wss.on('connection', async (ws) => {
     ws.send(
       JSON.stringify({
         type: 'init',
@@ -107,7 +114,8 @@ async function main() {
         autoScroll: autoScroller.getStatus(),
         flowStatus: flowRunner.getStatus(),
         publishJobs: socialPublisher.listJobs(),
-        videoJob: storyVideoRenderer.getStatus()
+        videoJob: storyVideoRenderer.getStatus(),
+        googleAi: await googleAiManager.getStatus().catch(() => null)
       })
     );
 
@@ -149,6 +157,7 @@ async function main() {
     flowRunner.stop();
     socialPublisher.stopAll();
     storyVideoRenderer.stop();
+    googleAiManager.stop();
     wss.close();
     server.close(() => process.exit(0));
   };

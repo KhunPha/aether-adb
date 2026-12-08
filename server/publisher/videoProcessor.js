@@ -17,11 +17,25 @@ async function exists(p) {
 }
 
 export async function resolveFfmpegPath() {
-  const bundled = path.resolve(
-    import.meta.dirname,
-    '../../node_modules/@ffmpeg-installer/win32-x64/ffmpeg.exe'
-  );
-  if (await exists(bundled)) return bundled;
+  try {
+    const mod = await import('@ffmpeg-installer/ffmpeg');
+    const candidate = mod?.default?.path || mod?.path;
+    if (candidate && (await exists(candidate))) return candidate;
+  } catch {
+    // Fallback to manual platform checks
+  }
+
+  const platformDirs = [
+    ['win32-x64', 'ffmpeg.exe'],
+    ['linux-x64', 'ffmpeg'],
+    ['linux-arm64', 'ffmpeg'],
+    ['darwin-x64', 'ffmpeg'],
+    ['darwin-arm64', 'ffmpeg']
+  ];
+  for (const [dir, bin] of platformDirs) {
+    const bundled = path.resolve(import.meta.dirname, `../../node_modules/@ffmpeg-installer/${dir}/${bin}`);
+    if (await exists(bundled)) return bundled;
+  }
 
   const tool = process.platform === 'win32' ? 'where.exe' : 'which';
   try {

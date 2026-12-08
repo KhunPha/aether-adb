@@ -3,6 +3,7 @@ import fs from 'node:fs/promises';
 import path from 'node:path';
 import { findMatchingNodes } from '../adb/uiParser.js';
 import { MEDIA_DIR } from '../publisher/videoProcessor.js';
+import { sanitizeGoogleFlowPrompt } from './storyGenerator.js';
 
 function sleep(ms, signal) {
   const dur = Math.max(0, Number(ms) || 0);
@@ -145,7 +146,7 @@ export class FlowRunner extends EventEmitter {
       signal = null
     } = options;
 
-    const cleanPrompt = String(promptText || '')
+    const cleanPrompt = sanitizeGoogleFlowPrompt(promptText)
       .replace(/\[/g, '(')
       .replace(/\]/g, ')')
       .trim();
@@ -191,7 +192,7 @@ export class FlowRunner extends EventEmitter {
 
     const existingText = editHits[0]?.text || '';
     const hadExistingText = existingText.trim().length > 0;
-    if (clearFirst || hadExistingText) {
+    if (hadExistingText && clearFirst) {
       await this._clearEditTextField(serial, existingText);
     }
 
@@ -237,8 +238,14 @@ export class FlowRunner extends EventEmitter {
     if (autoTapGenerate) {
       const freshGen = [
         ...findMatchingNodes(afterNodes, { contentDesc: 'Generate' }),
-        ...findMatchingNodes(afterNodes, { descContains: 'Generate' })
-      ];
+        ...findMatchingNodes(afterNodes, { descContains: 'Generate' }),
+        ...findMatchingNodes(afterNodes, { textContains: 'Generate' }),
+        ...findMatchingNodes(afterNodes, { contentDesc: 'Send' }),
+        ...findMatchingNodes(afterNodes, { contentDesc: 'Extend' }),
+        ...findMatchingNodes(afterNodes, { textContains: 'Extend' }),
+        ...findMatchingNodes(afterNodes, { contentDesc: 'Generate', enabledOnly: false }),
+        ...findMatchingNodes(afterNodes, { descContains: 'Generate', enabledOnly: false })
+      ].filter((n) => n.rect?.width > 0 && n.rect?.height > 0);
       if (freshGen.length > 0) {
         await this.adbClient.tap(serial, freshGen[0].center.x, freshGen[0].center.y);
         generateTapped = true;
@@ -297,14 +304,29 @@ export class FlowRunner extends EventEmitter {
 
   _extractProjectTiles(nodes = []) {
     return (nodes || []).filter((n) => {
-      const desc = String(n.contentDesc || '').trim();
+      const desc = String(n.contentDesc || n.text || '').trim();
       if (!desc) return false;
       const isTile =
         /,\s*\d+\s*items?$/i.test(desc) ||
+        /^\d+\s*items?$/i.test(desc) ||
         /failed\.\s*you will be refunded/i.test(desc) ||
-        /\bgenerating\b/i.test(desc);
+        /\b(generating|creating|processing|queued)\b/i.test(desc);
       return isTile && n.rect?.height > 80;
     });
+  }
+
+  _findExtendButton(nodes = []) {
+    const candidates = [
+      ...findMatchingNodes(nodes, { contentDesc: 'Extend', enabledOnly: false }),
+      ...findMatchingNodes(nodes, { descContains: 'Extend', enabledOnly: false }),
+      ...findMatchingNodes(nodes, { textContains: 'Extend', enabledOnly: false }),
+      ...findMatchingNodes(nodes, { contentDesc: 'Jump to', enabledOnly: false }),
+      ...findMatchingNodes(nodes, { descContains: 'Jump to', enabledOnly: false }),
+      ...findMatchingNodes(nodes, { textContains: 'Jump to', enabledOnly: false }),
+      ...findMatchingNodes(nodes, { descContains: '>>', enabledOnly: false }),
+      ...findMatchingNodes(nodes, { textContains: '>>', enabledOnly: false })
+    ].filter((n) => n.rect?.width > 0 && n.rect?.height > 0 && n.center);
+    return candidates.find((n) => n.enabled !== false) || candidates[0] || null;
   }
 
   _tileKey(tile, idx = 0) {
@@ -312,46 +334,76 @@ export class FlowRunner extends EventEmitter {
     return `${tile.contentDesc || ''}|${x1},${y1},${x2},${y2}|${idx}`;
   }
 
-  async _waitForClipFinished(serial, { beforeTileDescs = new Set(), maxWaitSec = 55, signal = null, onProgress = null } = {}) {
+  async _waitForClipFinished(serial, { beforeTileDescs = new Set(), maxWaitSec = 85, signal = null, onProgress = null } = {}) {
     const maxMs = Math.max(2000, Number(maxWaitSec) * 1000);
     const pollMs = Math.min(4000, Math.max(250, Math.floor(maxMs / 3)));
     const deadline = Date.now() + maxMs;
     let seenGenerating = false;
+    let pollCount = 0;
+    const tileLabel = (t) => String(t.contentDesc || t.text || '').trim();
 
     while (Date.now() < deadline) {
       const stepWait = Math.min(pollMs, Math.max(0, deadline - Date.now()));
       if (stepWait > 0) await sleep(stepWait, signal);
       if (signal?.aborted) throw new Error('Flow run stopped');
+      pollCount += 1;
 
-      const ui = await this._tryDump(serial);
-      const nodes = ui.flatNodes || [];
+      let ui = await this._tryDump(serial);
+      let nodes = ui.flatNodes || [];
+
+      // If uiautomator returned empty (video auto-playing or animating), tap center after 2nd poll to pause and retry
+      if (nodes.length === 0 && pollCount >= 2) {
+        const res = await this.adbClient.getResolution(serial).catch(() => ({ width: 1080, height: 2400 }));
+        await this.adbClient.tap(serial, Math.round(res.width * 0.5), Math.round(res.height * 0.45)).catch(() => {});
+        await sleep(500, signal);
+        ui = await this._tryDump(serial);
+        nodes = ui.flatNodes || [];
+      }
+
       const tiles = this._extractProjectTiles(nodes);
 
-      // Look for an active generating card or newly finished/failed tile
-      const generatingNow = tiles.some((t) => /\bgenerating\b|\bcreating\b/i.test(t.contentDesc || ''));
+      // Check for Clip Detail View (Edit + >> Extend at bottom, More options at top)
+      const detailExtendBtn = this._findExtendButton(nodes);
+      const generatingTextHit = nodes.some((n) =>
+        /\b(generating|creating|processing|queued)\b/i.test(`${n.contentDesc || ''} ${n.text || ''}`)
+      );
+      if (generatingTextHit) seenGenerating = true;
+
+      if (detailExtendBtn && tiles.length === 0) {
+        const isEnabled = detailExtendBtn.enabled !== false && detailExtendBtn.clickable !== false;
+        if (!generatingTextHit && isEnabled) {
+          return { status: 'completed', mode: 'detail_view', extendBtn: detailExtendBtn, tile: null, nodes };
+        }
+        seenGenerating = true;
+      }
+
+      // Look for an active generating card or newly finished/failed tile in Project Grid
+      const generatingNow = tiles.some((t) => /\b(generating|creating|processing|queued)\b/i.test(tileLabel(t)));
       if (generatingNow) seenGenerating = true;
 
       const failedTile = tiles.find(
-        (t) => /failed\.\s*you will be refunded/i.test(t.contentDesc || '') && !beforeTileDescs.has(t.contentDesc)
+        (t) => /failed\.\s*you will be refunded/i.test(tileLabel(t)) && !beforeTileDescs.has(tileLabel(t))
       );
       if (failedTile) {
         return { status: 'failed', tile: failedTile, nodes };
       }
 
-      const newReadyTile = tiles.find(
-        (t) =>
-          /,\s*\d+\s*items?$/i.test(t.contentDesc || '') &&
-          !/\bgenerating\b|\bcreating\b|failed\./i.test(t.contentDesc || '') &&
-          !beforeTileDescs.has(t.contentDesc)
-      );
+      const newReadyTile = tiles.find((t) => {
+        const label = tileLabel(t);
+        return (
+          (/,\s*\d+\s*items?$/i.test(label) || /^\d+\s*items?$/i.test(label)) &&
+          !/\b(generating|creating|processing|queued)\b|failed\./i.test(label) &&
+          !beforeTileDescs.has(label)
+        );
+      });
       if (newReadyTile) {
-        return { status: 'completed', tile: newReadyTile, nodes };
+        return { status: 'completed', mode: 'grid', tile: newReadyTile, nodes };
       }
 
       // If tile count grew compared to snapshot and no generating state remains
       if (seenGenerating && !generatingNow && tiles.length > 0) {
-        const candidate = tiles.find((t) => !/failed\./i.test(t.contentDesc || ''));
-        if (candidate) return { status: 'completed', tile: candidate, nodes };
+        const candidate = tiles.find((t) => !/failed\./i.test(tileLabel(t)));
+        if (candidate) return { status: 'completed', mode: 'grid', tile: candidate, nodes };
       }
 
       if (onProgress) {
@@ -361,11 +413,24 @@ export class FlowRunner extends EventEmitter {
     }
 
     const finalUi = await this._tryDump(serial);
-    const finalTiles = this._extractProjectTiles(finalUi.flatNodes || []);
+    const finalNodes = finalUi.flatNodes || [];
+    const finalTiles = this._extractProjectTiles(finalNodes);
+    const finalExtend = this._findExtendButton(finalNodes);
+    if (finalExtend && finalTiles.length === 0) {
+      return { status: 'timeout_with_detail', mode: 'detail_view', extendBtn: finalExtend, tile: null, nodes: finalNodes };
+    }
     const readyFallback = finalTiles.find(
-      (t) => /,\s*\d+\s*items?$/i.test(t.contentDesc || '') && !/failed\./i.test(t.contentDesc || '')
+      (t) => /,\s*\d+\s*items?$/i.test(tileLabel(t)) && !/failed\./i.test(tileLabel(t))
     );
-    return { status: readyFallback ? 'timeout_with_tile' : 'timeout', tile: readyFallback || null, nodes: finalUi.flatNodes || [] };
+    if (readyFallback) {
+      return { status: 'timeout_with_tile', mode: 'grid', tile: readyFallback, nodes: finalNodes };
+    }
+    return {
+      status: finalNodes.length === 0 ? 'timeout_detail_fallback' : 'timeout',
+      mode: finalNodes.length === 0 ? 'detail_view' : 'unknown',
+      tile: null,
+      nodes: finalNodes
+    };
   }
 
   async _tryDownloadGeneratedClip(serial, signal) {
@@ -408,22 +473,42 @@ export class FlowRunner extends EventEmitter {
    * Opens a generated clip, optionally downloads it via More options -> Download,
    * and taps Whisk's Extend (>>) button to jump directly into "What happens next?" for the next part.
    */
-  async _jumpToNextPartViaExtend(serial, tile, { autoDownloadClips = true, autoExtendNext = true, signal = null } = {}) {
-    if (!tile || !tile.center) return { extended: false, downloaded: false };
+  async _jumpToNextPartViaExtend(
+    serial,
+    tile,
+    { autoDownloadClips = true, autoExtendNext = true, alreadyInDetail = false, signal = null } = {}
+  ) {
+    if (!alreadyInDetail && (!tile || !tile.center)) return { extended: false, downloaded: false };
 
-    // Tap inside upper-safe area of tile so bottom toolbar never intercepts
-    const tapX = tile.center.x;
-    const tapY = Math.min(tile.center.y, (tile.rect?.y || 200) + Math.min(220, Math.round((tile.rect?.height || 400) * 0.4)));
-    await this.adbClient.tap(serial, tapX, tapY);
-    await sleep(1400, signal);
+    const openTileDetail = async () => {
+      if (!tile || !tile.center) return;
+      const tapX = tile.center.x;
+      const tapY = Math.min(
+        tile.center.y,
+        (tile.rect?.y || 200) + Math.min(220, Math.round((tile.rect?.height || 400) * 0.4))
+      );
+      await this.adbClient.tap(serial, tapX, tapY);
+      await sleep(1400, signal);
+    };
+
+    if (!alreadyInDetail) {
+      await openTileDetail();
+    }
 
     let ui = await this._tryDump(serial);
     let nodes = ui.flatNodes || [];
 
-    // If video playback blocked normal dump or hid controls, tap playback area to pause/show controls
-    if (nodes.length === 0 || (!findMatchingNodes(nodes, { contentDesc: 'Extend' }).length && !findMatchingNodes(nodes, { contentDesc: 'More options' }).length)) {
-      await this.adbClient.tap(serial, 144, 1388).catch(() => {});
-      await sleep(700, signal);
+    // If video playback blocked normal dump or hid controls, tap video player center to pause/show controls
+    for (let retry = 0; retry < 2; retry++) {
+      const hasControls =
+        Boolean(this._findExtendButton(nodes)) ||
+        findMatchingNodes(nodes, { contentDesc: 'More options' }).length > 0 ||
+        findMatchingNodes(nodes, { contentDesc: 'Download' }).length > 0;
+      if (nodes.length > 0 && hasControls) break;
+
+      const res = await this.adbClient.getResolution(serial).catch(() => ({ width: 1080, height: 1920 }));
+      await this.adbClient.tap(serial, Math.round(res.width * 0.5), Math.round(res.height * 0.45)).catch(() => {});
+      await sleep(750, signal);
       ui = await this._tryDump(serial);
       nodes = ui.flatNodes || [];
     }
@@ -431,24 +516,58 @@ export class FlowRunner extends EventEmitter {
     let downloaded = false;
     if (autoDownloadClips) {
       downloaded = await this._tryDownloadGeneratedClip(serial, signal).catch(() => false);
-      if (downloaded) {
-        ui = await this._tryDump(serial);
-        nodes = ui.flatNodes || [];
-      }
+      ui = await this._tryDump(serial);
+      nodes = ui.flatNodes || [];
     }
 
     let extended = false;
     if (autoExtendNext) {
-      const extendBtn =
-        findMatchingNodes(nodes, { contentDesc: 'Extend', enabledOnly: false })[0] ||
-        findMatchingNodes(nodes, { descContains: 'Extend', enabledOnly: false })[0];
+      let extendBtn = this._findExtendButton(nodes);
+
+      // If Download/BACK exited the clip detail view, re-open the tile before looking for Extend
+      if (!extendBtn && autoDownloadClips) {
+        const stillInDetail =
+          findMatchingNodes(nodes, { contentDesc: 'More options' }).length > 0 ||
+          findMatchingNodes(nodes, { contentDesc: 'Close' }).length > 0;
+        if (!stillInDetail) {
+          await openTileDetail();
+          ui = await this._tryDump(serial);
+          nodes = ui.flatNodes || [];
+          extendBtn = this._findExtendButton(nodes);
+        }
+      }
+
+      // Fallback: check inside More options overflow menu if Extend is placed there
+      if (!extendBtn) {
+        const moreBtn = findMatchingNodes(nodes, { contentDesc: 'More options', clickableOnly: true })[0];
+        if (moreBtn) {
+          await this.adbClient.tap(serial, moreBtn.center.x, moreBtn.center.y);
+          await sleep(850, signal);
+          const menuUi = await this._tryDump(serial);
+          extendBtn = this._findExtendButton(menuUi.flatNodes || []);
+          if (!extendBtn) {
+            await this.adbClient.keyevent(serial, 'BACK').catch(() => {});
+            await sleep(400, signal);
+          }
+        }
+      }
+
       if (extendBtn && extendBtn.center) {
         await this.adbClient.tap(serial, extendBtn.center.x, extendBtn.center.y);
-        await sleep(1400, signal);
+      } else {
+        // Fallback for Google Flow Detail View bottom-right ">> Extend" button when uiautomator is blocked by video playback
+        const res = await this.adbClient.getResolution(serial).catch(() => ({ width: 1080, height: 2400 }));
+        await this.adbClient.tap(serial, Math.round(res.width * 0.736), Math.round(res.height * 0.93));
+      }
+
+      // Poll up to 4s for the "What happens next?" EditText sheet to appear
+      for (let poll = 0; poll < 6; poll++) {
+        await sleep(poll === 0 ? 1100 : 550, signal);
         const extUi = await this._tryDump(serial);
         const hasEdit = findMatchingNodes(extUi.flatNodes || [], { className: 'EditText' }).length > 0;
         if (hasEdit) {
           extended = true;
+          break;
         }
       }
     }
@@ -483,7 +602,7 @@ export class FlowRunner extends EventEmitter {
     autoJumpNext = true,
     autoExtendNext = true,
     useClipboard = false,
-    waitPerPartSec = 55,
+    waitPerPartSec = 85,
     onSceneUpdated,
     onCompleted
   }) {
@@ -527,6 +646,7 @@ export class FlowRunner extends EventEmitter {
 
         let submittedCount = 0;
         let knownTileDescs = new Set();
+        let lastExtended = false;
 
         for (let i = 0; i < scenes.length; i++) {
           const scene = scenes[i];
@@ -535,22 +655,25 @@ export class FlowRunner extends EventEmitter {
           // Snapshot existing project tiles if visible before writing
           const preUi = await this._tryDump(serial);
           for (const t of this._extractProjectTiles(preUi.flatNodes || [])) {
-            knownTileDescs.add(t.contentDesc);
+            knownTileDescs.add(t.contentDesc || t.text);
           }
 
           run.currentPart = scene.partNumber;
-          run.stage = `Google Flow Video: Writing Part ${scene.partNumber}/${run.totalParts} (${scene.timecode})...`;
+          run.stage = lastExtended
+            ? `Google Flow Extend: Writing Part ${scene.partNumber}/${run.totalParts} (${scene.timecode})...`
+            : `Google Flow Video: Writing Part ${scene.partNumber}/${run.totalParts} (${scene.timecode})...`;
           this.emit('update', this.getStatus());
 
           const writeRes = await this.writeScenePromptToDevice(serial, scene.googleFlowPrompt, {
             promptBoxPct,
-            clearFirst: i > 0,
+            clearFirst: i > 0 && !lastExtended,
             useClipboard,
             autoTapGenerate,
             generateBtnPct,
-            ensureComposer: true,
+            ensureComposer: !lastExtended,
             signal: abortController.signal
           });
+          lastExtended = false;
           if (writeRes.generateTapped) submittedCount += 1;
 
           const nextStatus = writeRes.generateTapped ? 'generated' : 'written';
@@ -564,7 +687,7 @@ export class FlowRunner extends EventEmitter {
 
               const waitRes = await this._waitForClipFinished(serial, {
                 beforeTileDescs: knownTileDescs,
-                maxWaitSec: Math.max(4, Number(waitPerPartSec) || 55),
+                maxWaitSec: Math.max(4, Number(waitPerPartSec) || 85),
                 signal: abortController.signal,
                 onProgress: (leftSec) => {
                   run.stage = `Generating Part ${scene.partNumber}/${run.totalParts} (checking clip · ${leftSec}s max)...`;
@@ -576,23 +699,26 @@ export class FlowRunner extends EventEmitter {
                 knownTileDescs.add(waitRes.tile.contentDesc);
               }
 
+              const canJumpFromDetail = waitRes.mode === 'detail_view';
               if (waitRes.status === 'failed') {
                 run.stage = `Part ${scene.partNumber} flagged/failed in Google Flow — jumping into Part ${
                   hasMoreParts ? scenes[i + 1].partNumber : scene.partNumber
                 }...`;
                 this.emit('update', this.getStatus());
-              } else if (waitRes.tile && (autoDownloadClips || (autoExtendNext && hasMoreParts))) {
+              } else if ((waitRes.tile || canJumpFromDetail) && (autoDownloadClips || (autoExtendNext && hasMoreParts))) {
                 run.stage =
                   autoExtendNext && hasMoreParts
                     ? `Part ${scene.partNumber} ready — tapping Extend (Jump To) for Part ${scenes[i + 1].partNumber}...`
                     : `Part ${scene.partNumber} ready — saving generated clip...`;
                 this.emit('update', this.getStatus());
 
-                await this._jumpToNextPartViaExtend(serial, waitRes.tile, {
+                const jumpRes = await this._jumpToNextPartViaExtend(serial, waitRes.tile, {
                   autoDownloadClips,
                   autoExtendNext: autoExtendNext && hasMoreParts,
+                  alreadyInDetail: canJumpFromDetail,
                   signal: abortController.signal
-                }).catch(() => {});
+                }).catch(() => ({ extended: false, downloaded: false }));
+                lastExtended = Boolean(jumpRes?.extended);
               }
             } else {
               const waitMs = Math.max(5, Number(waitPerPartSec) || 55) * 1000;

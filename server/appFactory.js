@@ -27,6 +27,7 @@ export function createApp({
   flowRunner,
   socialPublisher,
   storyVideoRenderer,
+  googleAiManager = null,
   store,
   distDir = path.resolve(import.meta.dirname, '../dist')
 }) {
@@ -72,8 +73,28 @@ export function createApp({
   app.post(
     '/api/devices/refresh',
     asyncRoute(async (_req, res) => {
-      const state = await deviceMonitor.refreshNow();
+      const state = await deviceMonitor.refreshNow({ forceScan: false });
       res.json(state);
+    })
+  );
+
+  app.post(
+    '/api/devices/scan',
+    asyncRoute(async (_req, res) => {
+      const scan = await deviceMonitor.scanAndConnectAll({ force: true });
+      const state = await deviceMonitor.refreshNow({ forceScan: false });
+      res.json({ ok: true, scan, ...state });
+    })
+  );
+
+  app.post(
+    '/api/devices/restart-adb',
+    asyncRoute(async (_req, res) => {
+      const output = await adbClient.restartServer();
+      deviceMonitor.autoConnectedSerials.clear();
+      const scan = await deviceMonitor.scanAndConnectAll({ force: true });
+      const state = await deviceMonitor.refreshNow({ forceScan: false });
+      res.json({ ok: true, output, scan, ...state });
     })
   );
 
@@ -141,6 +162,7 @@ export function createApp({
     asyncRoute(async (req, res) => {
       const serial = decodeURIComponent(req.params.serial);
       const result = await adbClient.tap(serial, req.body?.x, req.body?.y);
+      deviceMonitor.triggerImmediateCapture?.(serial);
       res.json({ ok: true, result });
     })
   );
@@ -150,6 +172,7 @@ export function createApp({
     asyncRoute(async (req, res) => {
       const serial = decodeURIComponent(req.params.serial);
       const result = await adbClient.longPress(serial, req.body?.x, req.body?.y, req.body?.durationMs);
+      deviceMonitor.triggerImmediateCapture?.(serial);
       res.json({ ok: true, result });
     })
   );
@@ -160,6 +183,7 @@ export function createApp({
       const serial = decodeURIComponent(req.params.serial);
       const { x1, y1, x2, y2, durationMs } = req.body || {};
       const result = await adbClient.swipe(serial, x1, y1, x2, y2, durationMs);
+      deviceMonitor.triggerImmediateCapture?.(serial);
       res.json({ ok: true, result });
     })
   );
@@ -170,6 +194,7 @@ export function createApp({
       const serial = decodeURIComponent(req.params.serial);
       const { direction, distancePct, durationMs } = req.body || {};
       const result = await adbClient.scroll(serial, direction, { distancePct, durationMs });
+      deviceMonitor.triggerImmediateCapture?.(serial);
       res.json({ ok: true, result });
     })
   );
@@ -180,6 +205,7 @@ export function createApp({
       const serial = decodeURIComponent(req.params.serial);
       const { text, pressEnter } = req.body || {};
       const result = await adbClient.inputText(serial, text, { pressEnter });
+      deviceMonitor.triggerImmediateCapture?.(serial);
       res.json({ ok: true, result });
     })
   );
@@ -189,6 +215,7 @@ export function createApp({
     asyncRoute(async (req, res) => {
       const serial = decodeURIComponent(req.params.serial);
       const result = await adbClient.keyevent(serial, req.body?.key);
+      deviceMonitor.triggerImmediateCapture?.(serial);
       res.json({ ok: true, result });
     })
   );
@@ -1144,13 +1171,14 @@ export function createApp({
         autoJumpNext = true,
         autoExtendNext = true,
         autoRenderFallback = true,
-        style = '3D Pixar-style Cinematic Animation, expressive animated characters, rich stylized lighting, vibrant colors, smooth fluid motion',
+        style = '3D Stylized Cinematic Animation, expressive animated characters, rich stylized lighting, vibrant colors, smooth fluid motion',
         aspectRatio = '16:9',
         characterAnchor = '',
         worldAnchor = '',
         enableSubtitles = true,
         enableHud = true,
-        motionMode = 'slow',
+        motionMode = 'cinematic',
+        voice = 'auto',
         youtubeLink = '',
         facebookLink = '',
         autoPostAfter = false,
@@ -1161,7 +1189,7 @@ export function createApp({
       } = req.body || {};
 
       const settings = await store.getSettings();
-      const renderOptions = { enableSubtitles, enableHud, motionMode, aspectRatio };
+      const renderOptions = { enableSubtitles, enableHud, motionMode, voice, aspectRatio };
 
       let fetchedStory = null;
       let storyboard = null;
@@ -1359,6 +1387,37 @@ export function createApp({
       });
     })
   );
+
+  // Google AI Toolkit (google-ai-main)
+  app.get(
+    '/api/google-ai/status',
+    asyncRoute(async (_req, res) => {
+      if (!googleAiManager) return res.json({ available: false, venvReady: false, output: [] });
+      res.json(await googleAiManager.getStatus());
+    })
+  );
+
+  app.post(
+    '/api/google-ai/setup',
+    asyncRoute(async (_req, res) => {
+      if (!googleAiManager) return res.status(400).json({ error: 'Google AI manager not initialized' });
+      res.json(await googleAiManager.setupEnv());
+    })
+  );
+
+  app.post(
+    '/api/google-ai/run',
+    asyncRoute(async (req, res) => {
+      if (!googleAiManager) return res.status(400).json({ error: 'Google AI manager not initialized' });
+      const { action = 'check', serial = '' } = req.body || {};
+      res.json(await googleAiManager.runAction({ action, serial }));
+    })
+  );
+
+  app.post('/api/google-ai/stop', (_req, res) => {
+    const stopped = googleAiManager ? googleAiManager.stop() : false;
+    res.json({ ok: true, stopped });
+  });
 
   // Logs & Settings
   app.get('/api/logs', (_req, res) => {

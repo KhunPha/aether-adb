@@ -21,6 +21,7 @@ import TerminalView from './components/TerminalView.jsx';
 import FlowStoryView from './components/FlowStoryView.jsx';
 import RootControlView from './components/RootControlView.jsx';
 import SocialPublisherView from './components/SocialPublisherView.jsx';
+import GoogleAiView from './components/GoogleAiView.jsx';
 import { DeviceConnectModal, SettingsModal } from './components/Modals.jsx';
 
 export default function App() {
@@ -47,13 +48,27 @@ export default function App() {
   const [calibratingTarget, setCalibratingTarget] = useState(null);
   const [publishJobs, setPublishJobs] = useState({ active: [], history: [] });
   const [videoJob, setVideoJob] = useState({ active: null });
+  const [googleAiStatus, setGoogleAiStatus] = useState(null);
 
   const [activeSerial, setActiveSerial] = useState('');
   const [selectedSerials, setSelectedSerials] = useState([]);
   const [scaleBroadcast, setScaleBroadcast] = useState(false);
 
-  const [fps, setFps] = useState(2);
+  const [fps, setFps] = useState(10);
   const [framesBySerial, setFramesBySerial] = useState({});
+  const frameSizesRef = useRef({});
+  const frameHandlersRef = useRef(new Set());
+  const subscribeFrames = useCallback((fn) => {
+    frameHandlersRef.current.add(fn);
+    return () => frameHandlersRef.current.delete(fn);
+  }, []);
+  const emitFrameToHandlers = useCallback((frame) => {
+    if (!frame?.serial) return;
+    frameSizesRef.current[frame.serial] = { width: frame.width, height: frame.height };
+    for (const fn of frameHandlersRef.current) {
+      fn(frame);
+    }
+  }, []);
   const [uiData, setUiData] = useState(null);
   const [loadingUi, setLoadingUi] = useState(false);
   const [uiError, setUiError] = useState('');
@@ -99,7 +114,8 @@ export default function App() {
       api.getStoryboards().then((r) => setStoryboards(r.storyboards || [])).catch(() => {}),
       api.getFlowStatus().then(setFlowStatus).catch(() => {}),
       api.getPublishJobs().then(setPublishJobs).catch(() => {}),
-      api.getVideoJob().then(setVideoJob).catch(() => {})
+      api.getVideoJob().then(setVideoJob).catch(() => {}),
+      api.getGoogleAiStatus().then(setGoogleAiStatus).catch(() => {})
     ]);
   }, []);
 
@@ -126,9 +142,40 @@ export default function App() {
     function connectWs() {
       const proto = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
       const ws = new WebSocket(`${proto}//${window.location.host}/ws`);
+      ws.binaryType = 'arraybuffer';
       wsRef.current = ws;
 
       ws.onmessage = (event) => {
+        if (event.data instanceof ArrayBuffer) {
+          const buf = event.data;
+          if (buf.byteLength < 14) return;
+          const view = new DataView(buf);
+          // Check magic 'AF01'
+          if (
+            view.getUint8(0) !== 0x41 ||
+            view.getUint8(1) !== 0x46 ||
+            view.getUint8(2) !== 0x30 ||
+            view.getUint8(3) !== 0x31
+          ) {
+            return;
+          }
+          const fmtByte = view.getUint8(4);
+          const width = view.getUint32(5, true);
+          const height = view.getUint32(9, true);
+          const serialLen = view.getUint8(13);
+          if (buf.byteLength < 14 + serialLen) return;
+          const serialBytes = new Uint8Array(buf, 14, serialLen);
+          const serial = new TextDecoder().decode(serialBytes);
+          const payload = new Uint8Array(buf, 14 + serialLen);
+          emitFrameToHandlers({
+            serial,
+            format: fmtByte === 2 ? 'rgba' : 'png',
+            width,
+            height,
+            payload
+          });
+          return;
+        }
         try {
           const msg = JSON.parse(event.data);
           if (msg.type === 'init') {
@@ -140,21 +187,20 @@ export default function App() {
             if (msg.flowStatus) setFlowStatus(msg.flowStatus);
             if (msg.publishJobs) setPublishJobs(msg.publishJobs);
             if (msg.videoJob) setVideoJob(msg.videoJob);
+            if (msg.googleAi) setGoogleAiStatus(msg.googleAi);
           } else if (msg.type === 'devices') {
             setDevices(msg.devices || []);
             setMumuInstances(msg.mumuInstances || []);
           } else if (msg.type === 'log' && msg.entry) {
             setLogs((prev) => [...prev.slice(-250), msg.entry]);
           } else if (msg.type === 'frame') {
-            setFramesBySerial((prev) => ({
-              ...prev,
-              [msg.serial]: {
-                dataUrl: msg.dataUrl,
-                width: msg.width,
-                height: msg.height,
-                capturedAt: msg.capturedAt
-              }
-            }));
+            emitFrameToHandlers({
+              serial: msg.serial,
+              format: 'dataUrl',
+              width: msg.width,
+              height: msg.height,
+              dataUrl: msg.dataUrl
+            });
           } else if (msg.type === 'workflow') {
             api.getRuns().then(setRuns).catch(() => {});
           } else if (msg.type === 'autoscroll') {
@@ -170,6 +216,8 @@ export default function App() {
             api.getPublishJobs().then(setPublishJobs).catch(() => {});
           } else if (msg.type === 'video_gen') {
             setVideoJob({ active: msg.active || null });
+          } else if (msg.type === 'google_ai') {
+            setGoogleAiStatus(msg);
           }
         } catch {
           // ignore
@@ -224,6 +272,7 @@ export default function App() {
       .getScreenshotJson(activeSerial)
       .then((frame) => {
         setFramesBySerial((prev) => ({ ...prev, [activeSerial]: frame }));
+        emitFrameToHandlers({ ...frame, serial: activeSerial, format: 'dataUrl' });
       })
       .catch(() => {});
   }, [activeSerial, isActiveOnline]);
@@ -308,7 +357,7 @@ export default function App() {
 
   async function handleTapDevice(x, y) {
     if (!activeSerial) return;
-    const frame = framesBySerial[activeSerial];
+    const frame = frameSizesRef.current[activeSerial] || framesBySerial[activeSerial];
     const w = frame?.width || activeDevice?.resolution?.width || 1080;
     const h = frame?.height || activeDevice?.resolution?.height || 1920;
     const xPct = Number(((x / w) * 100).toFixed(1));
@@ -345,7 +394,7 @@ export default function App() {
 
   async function handleSwipeDevice(x1, y1, x2, y2, durationMs = 350) {
     if (!activeSerial) return;
-    const frame = framesBySerial[activeSerial];
+    const frame = frameSizesRef.current[activeSerial] || framesBySerial[activeSerial];
     const w = frame?.width || activeDevice?.resolution?.width || 1080;
     const h = frame?.height || activeDevice?.resolution?.height || 1920;
     try {
@@ -670,13 +719,17 @@ export default function App() {
             <PhoneStage
               device={activeDevice}
               frame={framesBySerial[activeSerial] || null}
+              subscribeFrames={subscribeFrames}
               fps={fps}
               onFpsChange={setFps}
               onRefreshFrame={() => {
                 if (!activeSerial) return;
                 api
                   .getScreenshotJson(activeSerial)
-                  .then((f) => setFramesBySerial((p) => ({ ...p, [activeSerial]: f })))
+                  .then((f) => {
+                    setFramesBySerial((p) => ({ ...p, [activeSerial]: f }));
+                    emitFrameToHandlers({ ...f, serial: activeSerial, format: 'dataUrl' });
+                  })
                   .catch((err) => showToast(err.message, 'error'));
               }}
               uiData={uiData}
@@ -867,6 +920,27 @@ export default function App() {
               await api.stopAllRuns();
               api.getRuns().then(setRuns).catch(() => {});
             }}
+          />
+        )}
+
+        {activeTab === 'google-ai' && (
+          <GoogleAiView
+            status={googleAiStatus}
+            activeDevice={activeDevice}
+            onRefresh={() => api.getGoogleAiStatus().then(setGoogleAiStatus).catch((e) => showToast(e.message, 'error'))}
+            onSetup={() =>
+              api
+                .setupGoogleAi()
+                .then(setGoogleAiStatus)
+                .catch((e) => showToast(e.message, 'error'))
+            }
+            onRunAction={(action) =>
+              api
+                .runGoogleAi(action, activeSerial)
+                .then(setGoogleAiStatus)
+                .catch((e) => showToast(e.message, 'error'))
+            }
+            onStop={() => api.stopGoogleAi().catch((e) => showToast(e.message, 'error'))}
           />
         )}
 
@@ -1102,6 +1176,18 @@ export default function App() {
         onConnectTcp={async (hostPort) => {
           const res = await api.connectDevice(hostPort);
           if (res.devices) setDevices(res.devices);
+          return res;
+        }}
+        onScanAll={async () => {
+          const res = await api.scanDevices();
+          if (res.devices) setDevices(res.devices);
+          if (res.mumuInstances) setMumuInstances(res.mumuInstances);
+          return res;
+        }}
+        onRestartAdb={async () => {
+          const res = await api.restartAdb();
+          if (res.devices) setDevices(res.devices);
+          if (res.mumuInstances) setMumuInstances(res.mumuInstances);
           return res;
         }}
         onPairTcp={(hostPort, code) => api.pairDevice(hostPort, code)}

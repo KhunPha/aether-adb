@@ -1,12 +1,14 @@
 const CAMERA_PROGRESSION = [
-  'Slow cinematic wide establishing shot, gentle dolly forward',
-  'Medium tracking shot following the subject smoothly',
-  'Over-the-shoulder perspective revealing the environment ahead',
-  'Close-up expressive reaction shot with shallow depth of field',
-  'Dynamic low-angle push-in building visual tension',
-  'Smooth Steadicam side-profile movement matching pace',
-  'Atmospheric wide silhouette shot with dramatic rim lighting',
-  'Gentle pan into intimate medium close-up'
+  'Cinematic wide establishing dolly push-in, smooth crane descent into the scene',
+  'Fluid Steadicam lateral tracking shot following the character in motion',
+  'Sweeping orbital arc camera move circling the subject with parallax depth',
+  'Intimate close-up rack-focus shot with shallow depth of field and subtle breathing motion',
+  'Dynamic low-angle tilt-up hero reveal with dramatic push-in',
+  'Smooth side-profile tracking pan gliding left-to-right at character eye level',
+  'High-angle aerial drone pull-back revealing the sweeping landscape and lighting',
+  'Atmospheric silhouette pan across glowing rim-lit environment',
+  'Gentle diagonal crane rise transitioning into a crisp medium close-up',
+  'Dramatic slow-motion push-in climax shot with rich depth and lens flare'
 ];
 
 const LIGHTING_ARCS = [
@@ -240,6 +242,8 @@ export function extractReadableStoryFromHtml(html, sourceUrl = '') {
 
   const text = paragraphs.join('\n\n').trim();
   if (!text || text.length < 40) {
+    const socialFallback = extractSocialMetaFromHtml(raw, sourceUrl);
+    if (socialFallback) return socialFallback;
     throw new Error(
       'Could not extract readable story text from this link. Paste the story text directly below.'
     );
@@ -258,21 +262,316 @@ export function extractReadableStoryFromHtml(html, sourceUrl = '') {
   };
 }
 
+function extractMetaContent(html, attrName, attrValue) {
+  const re1 = new RegExp(
+    `<meta[^>]+${attrName}=["']${attrValue}["'][^>]+content=["']([^"']+)["']`,
+    'i'
+  );
+  const re2 = new RegExp(
+    `<meta[^>]+content=["']([^"']+)["'][^>]+${attrName}=["']${attrValue}["']`,
+    'i'
+  );
+  const m = html.match(re1) || html.match(re2);
+  return m?.[1] ? decodeHtmlEntities(m[1]).replace(/\s+/g, ' ').trim() : '';
+}
+
+function cleanHashtagsToIdea(rawText) {
+  const str = String(rawText || '').trim();
+  const tags = [];
+  const withoutTags = str
+    .replace(/#([\p{L}\p{N}_]+)/gu, (_m, tag) => {
+      tags.push(tag);
+      return '';
+    })
+    .replace(/\s+/g, ' ')
+    .trim();
+  if (withoutTags.length >= 12) {
+    return tags.length > 0 ? `${withoutTags} (Themes: ${tags.slice(0, 6).join(', ')})` : withoutTags;
+  }
+  return str;
+}
+
+export function extractSocialMetaFromHtml(html, sourceUrl = '') {
+  const raw = String(html || '');
+  if (!raw.trim()) return null;
+
+  const ogTitle =
+    extractMetaContent(raw, 'property', 'og:title') ||
+    extractMetaContent(raw, 'name', 'twitter:title') ||
+    (raw.match(/<title[^>]*>([\s\S]*?)<\/title>/i)?.[1]
+      ? decodeHtmlEntities(raw.match(/<title[^>]*>([\s\S]*?)<\/title>/i)[1].replace(/\s+/g, ' ').trim())
+      : '');
+  const ogDesc =
+    extractMetaContent(raw, 'property', 'og:description') ||
+    extractMetaContent(raw, 'name', 'twitter:description') ||
+    extractMetaContent(raw, 'name', 'description');
+  const ogImage =
+    extractMetaContent(raw, 'property', 'og:image') ||
+    extractMetaContent(raw, 'name', 'twitter:image');
+
+  const combined = [ogTitle, cleanHashtagsToIdea(ogDesc)]
+    .filter((s) => s && s.length >= 4)
+    .filter((s, idx, arr) => arr.indexOf(s) === idx)
+    .join('. ');
+
+  if (combined.length < 12) return null;
+
+  let platform = 'Social';
+  try {
+    const host = new URL(sourceUrl).hostname.toLowerCase();
+    if (host.includes('youtube') || host.includes('youtu.be')) platform = 'YouTube';
+    else if (host.includes('tiktok')) platform = 'TikTok';
+    else if (host.includes('instagram')) platform = 'Instagram';
+    else if (host.includes('facebook') || host.includes('fb.watch')) platform = 'Facebook';
+    else if (host.includes('twitter') || host.includes('x.com')) platform = 'X';
+    else if (host.includes('vimeo')) platform = 'Vimeo';
+  } catch {
+    // ignore
+  }
+
+  const words = combined.split(/\s+/).filter(Boolean);
+  return {
+    title: ogTitle || `${platform} Story Idea`,
+    sourceUrl,
+    platform,
+    isSocialReference: true,
+    wordCount: words.length,
+    estimatedReadMinutes: Number((words.length / 150).toFixed(1)),
+    paragraphs: [combined],
+    imageUrls: ogImage ? [ogImage] : [],
+    text: combined
+  };
+}
+
+export function extractYouTubeVideoId(parsedUrl) {
+  const host = parsedUrl.hostname.toLowerCase();
+  if (host === 'youtu.be') {
+    return parsedUrl.pathname.replace(/^\/+/, '').split('/')[0] || null;
+  }
+  if (host.includes('youtube.com')) {
+    const v = parsedUrl.searchParams.get('v');
+    if (v) return v;
+    const m = parsedUrl.pathname.match(/^\/(?:shorts|live|embed|v)\/([^/?#]+)/);
+    if (m?.[1]) return m[1];
+  }
+  return null;
+}
+
+async function fetchYouTubeStory(parsedUrl) {
+  const videoId = extractYouTubeVideoId(parsedUrl);
+  if (!videoId) return null;
+
+  const canonicalUrl = `https://www.youtube.com/watch?v=${videoId}`;
+  const oembedUrl = `https://www.youtube.com/oembed?url=${encodeURIComponent(canonicalUrl)}&format=json`;
+
+  let title = '';
+  let author = '';
+  const imageUrls = [];
+
+  try {
+    const oeRes = await fetch(oembedUrl, {
+      signal: AbortSignal.timeout(10000),
+      headers: { 'User-Agent': 'AetherADBStudio/1.0' }
+    });
+    if (oeRes.ok) {
+      const oe = await oeRes.json();
+      title = String(oe.title || '').trim();
+      author = String(oe.author_name || '').trim();
+      if (oe.thumbnail_url) imageUrls.push(oe.thumbnail_url);
+    }
+  } catch {
+    // fallback to watch page
+  }
+
+  let description = '';
+  let transcript = '';
+  try {
+    const pageRes = await fetch(`${canonicalUrl}&hl=en`, {
+      signal: AbortSignal.timeout(12000),
+      headers: {
+        'User-Agent':
+          'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/130.0.0.0 Safari/537.36',
+        'Accept-Language': 'en-US,en;q=0.9'
+      }
+    });
+    if (pageRes.ok) {
+      const html = await pageRes.text();
+      const playerMatch = html.match(/ytInitialPlayerResponse\s*=\s*(\{[\s\S]*?\});/);
+      if (playerMatch?.[1]) {
+        const player = JSON.parse(playerMatch[1]);
+        const vd = player?.videoDetails || {};
+        if (!title && vd.title) title = String(vd.title).trim();
+        if (!author && vd.author) author = String(vd.author).trim();
+        if (vd.shortDescription) {
+          description = String(vd.shortDescription)
+            .replace(/https?:\/\/\S+/g, '')
+            .replace(/\s+/g, ' ')
+            .trim()
+            .slice(0, 1800);
+        }
+        const tracks = player?.captions?.playerCaptionsTracklistRenderer?.captionTracks || [];
+        const chosenTrack =
+          tracks.find((t) => String(t.languageCode || '').startsWith('en') && t.kind !== 'asr') ||
+          tracks.find((t) => String(t.languageCode || '').startsWith('en')) ||
+          tracks[0];
+        if (chosenTrack?.baseUrl) {
+          try {
+            const capRes = await fetch(chosenTrack.baseUrl, { signal: AbortSignal.timeout(8000) });
+            if (capRes.ok) {
+              const xml = await capRes.text();
+              const lines = Array.from(xml.matchAll(/<text[^>]*>([\s\S]*?)<\/text>/g))
+                .map((m) => decodeHtmlEntities(m[1].replace(/<[^>]+>/g, ' ')).replace(/\s+/g, ' ').trim())
+                .filter(Boolean);
+              transcript = lines.join(' ').slice(0, 3500);
+            }
+          } catch {
+            // captions optional
+          }
+        }
+      }
+    }
+  } catch {
+    // watch page optional if oEmbed succeeded
+  }
+
+  const parts = [];
+  if (title) parts.push(`Title: ${title}`);
+  if (author) parts.push(`Creator: ${author}`);
+  if (description) parts.push(description);
+  if (transcript) parts.push(`Spoken narration: ${transcript}`);
+
+  const text = parts.join('\n\n').trim();
+  if (!text) return null;
+
+  if (imageUrls.length === 0) {
+    imageUrls.push(`https://i.ytimg.com/vi/${videoId}/hqdefault.jpg`);
+  }
+
+  const words = text.split(/\s+/).filter(Boolean);
+  return {
+    title: title || 'YouTube Movie Reference',
+    sourceUrl: canonicalUrl,
+    platform: 'YouTube',
+    author,
+    isSocialReference: true,
+    wordCount: words.length,
+    estimatedReadMinutes: Number((words.length / 150).toFixed(1)),
+    paragraphs: parts,
+    imageUrls,
+    text
+  };
+}
+
+async function fetchTikTokStory(parsedUrl) {
+  const oembedUrl = `https://www.tiktok.com/oembed?url=${encodeURIComponent(parsedUrl.toString())}`;
+  try {
+    const res = await fetch(oembedUrl, {
+      signal: AbortSignal.timeout(10000),
+      headers: {
+        'User-Agent':
+          'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/130.0.0.0 Safari/537.36'
+      }
+    });
+    if (!res.ok) return null;
+    const data = await res.json();
+    const rawCaption = String(data.title || '').trim();
+    const author = String(data.author_name || '').trim();
+    const cleanedIdea = cleanHashtagsToIdea(rawCaption);
+    const title = cleanedIdea.split(/[.!?\n]/)[0].slice(0, 80).trim() || `TikTok Story by ${author || 'Creator'}`;
+    const text = [cleanedIdea, author ? `Inspired by TikTok creator @${author}` : '']
+      .filter(Boolean)
+      .join('. ');
+    if (text.length < 10) return null;
+
+    const words = text.split(/\s+/).filter(Boolean);
+    return {
+      title,
+      sourceUrl: parsedUrl.toString(),
+      platform: 'TikTok',
+      author,
+      isSocialReference: true,
+      wordCount: words.length,
+      estimatedReadMinutes: Number((words.length / 150).toFixed(1)),
+      paragraphs: [text],
+      imageUrls: data.thumbnail_url ? [data.thumbnail_url] : [],
+      text
+    };
+  } catch {
+    return null;
+  }
+}
+
+async function fetchRedditStory(parsedUrl) {
+  try {
+    const jsonUrl = `https://www.reddit.com${parsedUrl.pathname.replace(/\/$/, '')}.json?raw_json=1`;
+    const res = await fetch(jsonUrl, {
+      signal: AbortSignal.timeout(10000),
+      headers: { 'User-Agent': 'AetherADBStudio/1.0' }
+    });
+    if (!res.ok) return null;
+    const json = await res.json();
+    const post = json?.[0]?.data?.children?.[0]?.data;
+    if (!post) return null;
+
+    const title = String(post.title || 'Reddit Story').trim();
+    const body = String(post.selftext || '').trim();
+    const text = body.length >= 30 ? body : `${title}. ${body}`.trim();
+    const imageUrls = [];
+    const preview = post.preview?.images?.[0]?.source?.url;
+    if (preview) imageUrls.push(preview);
+    else if (post.thumbnail && post.thumbnail.startsWith('http')) imageUrls.push(post.thumbnail);
+
+    const paragraphs = text.split(/\n{2,}/).map((p) => p.trim()).filter(Boolean);
+    const words = text.split(/\s+/).filter(Boolean);
+    return {
+      title,
+      sourceUrl: parsedUrl.toString(),
+      platform: 'Reddit',
+      author: post.author || '',
+      isSocialReference: body.length < 120,
+      wordCount: words.length,
+      estimatedReadMinutes: Number((words.length / 150).toFixed(1)),
+      paragraphs,
+      imageUrls,
+      text
+    };
+  } catch {
+    return null;
+  }
+}
+
 export async function fetchStoryFromUrl(rawUrl) {
   const urlStr = String(rawUrl || '').trim();
   let parsed;
   try {
     parsed = new URL(urlStr);
   } catch {
-    throw new Error('Please enter a valid http:// or https:// story link');
+    throw new Error('Please enter a valid http:// or https:// story or social link');
   }
   if (!['http:', 'https:'].includes(parsed.protocol)) {
     throw new Error('Only http:// and https:// URLs are supported');
   }
 
-  if (parsed.hostname.endsWith('wikipedia.org') && parsed.pathname.includes('/wiki/')) {
+  const host = parsed.hostname.toLowerCase();
+
+  if (host.endsWith('wikipedia.org') && parsed.pathname.includes('/wiki/')) {
     const wikiStory = await fetchWikipediaStory(parsed);
     if (wikiStory) return wikiStory;
+  }
+
+  if (host.includes('youtube.com') || host === 'youtu.be') {
+    const ytStory = await fetchYouTubeStory(parsed);
+    if (ytStory) return ytStory;
+  }
+
+  if (host.includes('tiktok.com')) {
+    const ttStory = await fetchTikTokStory(parsed);
+    if (ttStory) return ttStory;
+  }
+
+  if (host.includes('reddit.com') && parsed.pathname.includes('/comments/')) {
+    const rdStory = await fetchRedditStory(parsed);
+    if (rdStory) return rdStory;
   }
 
   const response = await fetch(parsed.toString(), {
@@ -856,7 +1155,7 @@ export async function generateStoryboardFromIdea({
   setting = '',
   targetDurationSec = 180,
   clipDurationSec = 8,
-  style = '3D Pixar-style Cinematic Animation, expressive animated characters, rich stylized lighting, vibrant colors, smooth fluid motion',
+  style = '3D Stylized Cinematic Animation, expressive animated characters, rich stylized lighting, vibrant colors, smooth fluid motion',
   aspectRatio = '16:9',
   characterAnchor = '',
   worldAnchor = '',
@@ -936,6 +1235,27 @@ export async function generateStoryboardFromIdea({
   });
 }
 
+export function sanitizeGoogleFlowPrompt(rawPrompt) {
+  let out = String(rawPrompt || '');
+  const replacements = [
+    [/\bpixar[- ]style\b/gi, 'stylized 3D'],
+    [/\bdisney[- ]style\b/gi, 'classic animated'],
+    [/\bghibli[- ]style\b/gi, 'hand-painted'],
+    [/\b(pixar|disney|dreamworks|illumination|studio ghibli|ghibli|marvel|dc comics|netflix|nintendo)\b/gi, 'cinematic'],
+    [/\b(youtube|tiktok|instagram|facebook|twitter|reddit)\b/gi, ''],
+    [/\b(minecraft|roblox|fortnite)\b/gi, 'stylized block'],
+    [/\b(pokemon|pokémon)\b/gi, 'fantasy creature'],
+    [/\b(lego)\b/gi, 'toy block'],
+    [/\b(barbie)\b/gi, 'animated doll'],
+    [/https?:\/\/\S+/gi, ''],
+    [/[@#][\p{L}\p{N}_]+/gu, '']
+  ];
+  for (const [pattern, rep] of replacements) {
+    out = out.replace(pattern, rep);
+  }
+  return out.replace(/\s{2,}/g, ' ').replace(/\s+([,.;:])/g, '$1').trim();
+}
+
 export async function generateCohesiveStoryboard({
   title = 'Untitled Video Story',
   storyText = '',
@@ -944,7 +1264,7 @@ export async function generateCohesiveStoryboard({
   imageUrls = [],
   targetDurationSec = 180,
   clipDurationSec = 8,
-  style = '3D Pixar-style Cinematic Animation, expressive animated characters, rich stylized lighting, vibrant colors, smooth fluid motion',
+  style = '3D Stylized Cinematic Animation, expressive animated characters, rich stylized lighting, vibrant colors, smooth fluid motion',
   aspectRatio = '16:9',
   characterAnchor = '',
   worldAnchor = '',

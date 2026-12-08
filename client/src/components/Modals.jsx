@@ -1,10 +1,23 @@
 import React, { useState } from 'react';
-import { X, Wifi, Cpu, Play, Power, Settings as SettingsIcon } from 'lucide-react';
+import { X, Wifi, Cpu, Play, Power, Settings as SettingsIcon, Radar } from 'lucide-react';
+
+const EMULATOR_PRESETS = [
+  { label: 'MuMu 12', addr: '127.0.0.1:16384' },
+  { label: 'MuMu 12 #2', addr: '127.0.0.1:16416' },
+  { label: 'MuMu 6/Pro', addr: '127.0.0.1:7555' },
+  { label: 'LDPlayer / AVD', addr: '127.0.0.1:5555' },
+  { label: 'LDPlayer #2', addr: '127.0.0.1:5557' },
+  { label: 'Waydroid', addr: '192.168.240.112:5555' },
+  { label: 'NoxPlayer', addr: '127.0.0.1:62001' },
+  { label: 'MEmu', addr: '127.0.0.1:21503' }
+];
 
 export function DeviceConnectModal({
   open,
   onClose,
   onConnectTcp,
+  onScanAll,
+  onRestartAdb,
   onPairTcp,
   mumuInstances,
   onMuMuAction
@@ -63,6 +76,70 @@ export function DeviceConnectModal({
           </button>
         </div>
 
+        {/* Auto-Scan All Emulators & ADBs */}
+        {onScanAll && (
+          <div className="p-3 rounded-xl bg-indigo-500/10 border border-indigo-400/20 flex items-center justify-between gap-3">
+            <div>
+              <div className="text-xs font-medium text-indigo-200">Universal Emulator & ADB Scanner</div>
+              <div className="text-[11px] text-slate-400">
+                Auto-detects MuMu, LDPlayer, Waydroid, Android Studio AVD, Nox, BlueStacks & Wi-Fi mDNS
+              </div>
+            </div>
+            <div className="flex items-center gap-2 shrink-0">
+              {onRestartAdb && (
+                <button
+                  type="button"
+                  disabled={busy}
+                  onClick={async () => {
+                    setBusy(true);
+                    setStatus('');
+                    try {
+                      const res = await onRestartAdb();
+                      setStatus(res?.output || 'ADB server restarted and rescanned');
+                    } catch (err) {
+                      setStatus(`Restart error: ${err.message}`);
+                    } finally {
+                      setBusy(false);
+                    }
+                  }}
+                  className="px-2.5 py-2 rounded-xl bg-amber-500/20 hover:bg-amber-500/30 border border-amber-400/30 text-amber-200 text-xs font-medium cursor-pointer disabled:opacity-50"
+                  title="Kill & restart ADB daemon if devices are stuck or offline"
+                >
+                  Restart ADB
+                </button>
+              )}
+              <button
+                type="button"
+                disabled={busy}
+                onClick={async () => {
+                  setBusy(true);
+                  setStatus('');
+                  try {
+                    const res = await onScanAll();
+                    const eps = res?.scan?.endpoints || [];
+                    const connected = res?.scan?.connected || [];
+                    setStatus(
+                      eps.length > 0
+                        ? `Found ${eps.length} open ADB endpoint(s): ${eps.map((e) => `${e.kind} (${e.serial})`).join(', ')}${
+                            connected.length > 0 ? ` · Newly connected: ${connected.length}` : ''
+                          }`
+                        : 'No local emulator ADB ports responded. Make sure your emulator or Waydroid is running.'
+                    );
+                  } catch (err) {
+                    setStatus(`Scan error: ${err.message}`);
+                  } finally {
+                    setBusy(false);
+                  }
+                }}
+                className="flex items-center gap-1.5 px-3 py-2 rounded-xl bg-indigo-500 hover:bg-indigo-400 text-white text-xs font-semibold cursor-pointer disabled:opacity-50"
+              >
+                <Radar className={`w-3.5 h-3.5 ${busy ? 'animate-spin' : ''}`} />
+                Scan &amp; Connect All
+              </button>
+            </div>
+          </div>
+        )}
+
         {/* TCP / IP Connect */}
         <form onSubmit={handleConnect} className="space-y-2">
           <label className="text-xs font-medium text-slate-300 block">
@@ -73,7 +150,7 @@ export function DeviceConnectModal({
               type="text"
               value={hostPort}
               onChange={(e) => setHostPort(e.target.value)}
-              placeholder="127.0.0.1:16384 or 192.168.1.42:5555"
+              placeholder="127.0.0.1:16384 or 192.168.240.112:5555"
               className="flex-1 px-3 py-2 rounded-xl bg-black/40 border border-white/[0.1] text-xs font-mono text-white focus:outline-none focus:border-cyan-400"
             />
             <button
@@ -85,14 +162,15 @@ export function DeviceConnectModal({
             </button>
           </div>
           <div className="flex flex-wrap gap-1.5 pt-1">
-            {['127.0.0.1:16384', '127.0.0.1:16416', '127.0.0.1:7555', '127.0.0.1:5555'].map((preset) => (
+            {EMULATOR_PRESETS.map((preset) => (
               <button
                 type="button"
-                key={preset}
-                onClick={() => setHostPort(preset)}
+                key={preset.addr}
+                onClick={() => setHostPort(preset.addr)}
                 className="px-2 py-0.5 rounded bg-white/[0.05] hover:bg-white/[0.1] text-[10px] font-mono text-slate-300 cursor-pointer"
+                title={preset.addr}
               >
-                {preset}
+                {preset.label} ({preset.addr.split(':')[1]})
               </button>
             ))}
           </div>

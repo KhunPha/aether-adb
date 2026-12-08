@@ -1,4 +1,4 @@
-import React, { useRef, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import {
   MousePointerClick,
   Crosshair,
@@ -35,6 +35,7 @@ function pickNodeAtDevicePoint(flatNodes, devX, devY) {
 export default function PhoneStage({
   device,
   frame,
+  subscribeFrames,
   fps,
   onFpsChange,
   onRefreshFrame,
@@ -61,15 +62,103 @@ export default function PhoneStage({
   onCalibratePick
 }) {
   const stageRef = useRef(null);
+  const canvasRef = useRef(null);
+  const imgRef = useRef(null);
+  const prevBlobUrlRef = useRef(null);
   const pointerRef = useRef(null);
+  const frameCounterRef = useRef({ count: 0, lastAt: Date.now() });
   const [ripples, setRipples] = useState([]);
   const [dragTrail, setDragTrail] = useState(null);
   const [hoveredNode, setHoveredNode] = useState(null);
   const [launchingVm, setLaunchingVm] = useState(false);
+  const [liveDims, setLiveDims] = useState(null);
+  const [renderMode, setRenderMode] = useState('none'); // 'none' | 'canvas' | 'img'
+  const [liveFps, setLiveFps] = useState(0);
 
-  const imgWidth = frame?.width || device?.resolution?.width || 1080;
-  const imgHeight = frame?.height || device?.resolution?.height || 1920;
+  const imgWidth = liveDims?.width || frame?.width || device?.resolution?.width || 1080;
+  const imgHeight = liveDims?.height || frame?.height || device?.resolution?.height || 1920;
   const isOnline = device && device.state === 'device';
+
+  useEffect(() => {
+    setLiveDims(null);
+    setRenderMode('none');
+    setLiveFps(0);
+    frameCounterRef.current = { count: 0, lastAt: Date.now() };
+  }, [device?.serial]);
+
+  useEffect(() => {
+    const timer = setInterval(() => {
+      const now = Date.now();
+      const dt = (now - frameCounterRef.current.lastAt) / 1000;
+      if (dt > 0) {
+        const measured = frameCounterRef.current.count / dt;
+        setLiveFps(measured > 0.1 ? Number(measured.toFixed(1)) : 0);
+      }
+      frameCounterRef.current = { count: 0, lastAt: now };
+    }, 1000);
+    return () => clearInterval(timer);
+  }, []);
+
+  useEffect(() => {
+    if (!subscribeFrames || !device?.serial) return;
+    return subscribeFrames((incoming) => {
+      if (incoming.serial !== device.serial) return;
+      frameCounterRef.current.count += 1;
+
+      setLiveDims((prev) =>
+        prev && prev.width === incoming.width && prev.height === incoming.height
+          ? prev
+          : { width: incoming.width, height: incoming.height }
+      );
+
+      if (incoming.format === 'rgba' && incoming.payload) {
+        setRenderMode((m) => (m === 'canvas' ? m : 'canvas'));
+        requestAnimationFrame(() => {
+          const canvas = canvasRef.current;
+          if (!canvas) return;
+          if (canvas.width !== incoming.width || canvas.height !== incoming.height) {
+            canvas.width = incoming.width;
+            canvas.height = incoming.height;
+          }
+          const ctx = canvas.getContext('2d');
+          if (!ctx) return;
+          const clamped = new Uint8ClampedArray(
+            incoming.payload.buffer,
+            incoming.payload.byteOffset,
+            incoming.payload.byteLength
+          );
+          if (clamped.length === incoming.width * incoming.height * 4) {
+            ctx.putImageData(new ImageData(clamped, incoming.width, incoming.height), 0, 0);
+          }
+        });
+      } else if (incoming.format === 'png' && incoming.payload) {
+        setRenderMode((m) => (m === 'img' ? m : 'img'));
+        const blob = new Blob([incoming.payload], { type: 'image/png' });
+        const url = URL.createObjectURL(blob);
+        if (prevBlobUrlRef.current) {
+          URL.revokeObjectURL(prevBlobUrlRef.current);
+        }
+        prevBlobUrlRef.current = url;
+        if (imgRef.current) {
+          imgRef.current.src = url;
+        }
+      } else if (incoming.dataUrl) {
+        setRenderMode((m) => (m === 'img' ? m : 'img'));
+        if (imgRef.current) {
+          imgRef.current.src = incoming.dataUrl;
+        }
+      }
+    });
+  }, [subscribeFrames, device?.serial]);
+
+  useEffect(() => {
+    return () => {
+      if (prevBlobUrlRef.current) {
+        URL.revokeObjectURL(prevBlobUrlRef.current);
+        prevBlobUrlRef.current = null;
+      }
+    };
+  }, []);
 
   function clientToDeviceCoords(clientX, clientY) {
     const el = stageRef.current;
@@ -265,7 +354,7 @@ export default function PhoneStage({
           </button>
 
           {/* FPS Selector */}
-          <div className="flex items-center gap-1 bg-black/40 border border-white/[0.06] rounded-xl px-2 py-1">
+          <div className="flex items-center gap-1.5 bg-black/40 border border-white/[0.06] rounded-xl px-2 py-1">
             <span className="text-[11px] text-slate-400">Live</span>
             <select
               value={fps}
@@ -275,16 +364,30 @@ export default function PhoneStage({
               <option value={0} className="bg-[#0d111a]">
                 Manual
               </option>
-              <option value={1} className="bg-[#0d111a]">
-                1 FPS
-              </option>
               <option value={2} className="bg-[#0d111a]">
                 2 FPS
               </option>
-              <option value={4} className="bg-[#0d111a]">
-                4 FPS
+              <option value={5} className="bg-[#0d111a]">
+                5 FPS
+              </option>
+              <option value={10} className="bg-[#0d111a]">
+                10 FPS
+              </option>
+              <option value={15} className="bg-[#0d111a]">
+                15 FPS
+              </option>
+              <option value={24} className="bg-[#0d111a]">
+                24 FPS
+              </option>
+              <option value={30} className="bg-[#0d111a]">
+                30 FPS (Max)
               </option>
             </select>
+            {liveFps > 0 && fps > 0 && (
+              <span className="text-[10px] font-mono text-emerald-400 bg-emerald-500/10 border border-emerald-400/20 px-1.5 py-0.5 rounded-md">
+                {liveFps} fps
+              </span>
+            )}
           </div>
 
           <button
@@ -359,14 +462,22 @@ export default function PhoneStage({
                   interactionMode === 'inspect' ? 'cursor-crosshair' : 'cursor-pointer'
                 }`}
               >
-                {frame?.dataUrl ? (
-                  <img
-                    src={frame.dataUrl}
-                    alt={device.displayName || device.serial}
-                    draggable={false}
-                    className="w-full h-full object-fill pointer-events-none"
-                  />
-                ) : (
+                <canvas
+                  ref={canvasRef}
+                  className={`w-full h-full object-fill pointer-events-none ${
+                    renderMode === 'canvas' ? 'block' : 'hidden'
+                  }`}
+                />
+                <img
+                  ref={imgRef}
+                  src={frame?.dataUrl || undefined}
+                  alt={device.displayName || device.serial}
+                  draggable={false}
+                  className={`w-full h-full object-fill pointer-events-none ${
+                    renderMode === 'img' || (renderMode === 'none' && frame?.dataUrl) ? 'block' : 'hidden'
+                  }`}
+                />
+                {renderMode === 'none' && !frame?.dataUrl && (
                   <div className="w-full h-full flex flex-col items-center justify-center text-slate-500 text-xs gap-2">
                     <RefreshCw className="w-5 h-5 animate-spin text-indigo-400" />
                     Capturing device display...

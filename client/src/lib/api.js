@@ -18,6 +18,8 @@ export const api = {
   health: () => request('/api/health'),
   getDevices: () => request('/api/devices'),
   refreshDevices: () => request('/api/devices/refresh', { method: 'POST' }),
+  scanDevices: () => request('/api/devices/scan', { method: 'POST' }),
+  restartAdb: () => request('/api/devices/restart-adb', { method: 'POST' }),
   connectDevice: (hostPort) =>
     request('/api/devices/connect', { method: 'POST', body: JSON.stringify({ hostPort }) }),
   disconnectDevice: (hostPort) =>
@@ -249,5 +251,10 @@ export const api = {
   getVideoJob: () => request('/api/media/video-job'),
   stopVideoJob: () => request('/api/media/video-job/stop', { method: 'POST' }),
   mediaStreamUrl: (filePath) => `/api/media/stream?path=${encodeURIComponent(filePath || '')}`,
-  mediaDownloadUrl: (filePath) => `/api/media/download?path=${encodeURIComponent(filePath || '')}`
+  mediaDownloadUrl: (filePath) => `/api/media/download?path=${encodeURIComponent(filePath || '')}`,
+  getGoogleAiStatus: () => request('/api/google-ai/status'),
+  setupGoogleAi: () => request('/api/google-ai/setup', { method: 'POST' }),
+  runGoogleAi: (action, serial) =>
+    request('/api/google-ai/run', { method: 'POST', body: JSON.stringify({ action, serial }) }),
+  stopGoogleAi: () => request('/api/google-ai/stop', { method: 'POST' })
 };

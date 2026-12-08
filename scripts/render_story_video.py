@@ -31,18 +31,40 @@ def emit_progress(pct: int, stage: str, extra=None):
     print(json.dumps(payload, ensure_ascii=False), flush=True)
 
 
-def load_font(size: int, bold: bool = False):
+def load_font(size: int, bold: bool = False, has_khmer: bool = False):
+    khmer_candidates = [
+        "/usr/share/fonts/truetype/noto/NotoSansKhmer-Bold.ttf",
+        "/usr/share/fonts/truetype/noto/NotoSansKhmer-Regular.ttf",
+        "/usr/share/fonts/truetype/noto/NotoSansKhmer-ExtraCondensedThin.ttf",
+        str(Path.home() / ".local/share/fonts/Unknown Vendor/TrueType/Khmer Banteay Srey L/Khmer_Banteay_Srey_L_Regular.ttf"),
+        r"C:\Windows\Fonts\leelawdb.ttf",
+        r"C:\Windows\Fonts\khmerui.ttf",
+    ]
+    if has_khmer:
+        for fp in khmer_candidates:
+            if os.path.exists(fp):
+                try:
+                    return ImageFont.truetype(fp, size=size)
+                except Exception:
+                    pass
+
     candidates = (
         [
             r"C:\Windows\Fonts\segoeuib.ttf",
             r"C:\Windows\Fonts\arialbd.ttf",
             r"C:\Windows\Fonts\calibrib.ttf",
+            "/usr/share/fonts/truetype/noto/NotoSans-Bold.ttf",
+            "/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf",
+            "/usr/share/fonts/truetype/liberation/LiberationSans-Bold.ttf",
         ]
         if bold
         else [
             r"C:\Windows\Fonts\segoeui.ttf",
             r"C:\Windows\Fonts\arial.ttf",
             r"C:\Windows\Fonts\calibri.ttf",
+            "/usr/share/fonts/truetype/noto/NotoSans-Regular.ttf",
+            "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf",
+            "/usr/share/fonts/truetype/liberation/LiberationSans-Regular.ttf",
         ]
     )
     for fp in candidates:
@@ -202,7 +224,7 @@ def build_hud_overlay(
         draw.text((bx + 14, by + 7), badge, font=badge_font, fill=(199, 210, 254))
 
         if title:
-            t_font = load_font(18, bold=False)
+            t_font = load_font(18, bold=False, has_khmer=bool(re.search(r"[\u1780-\u17FF]", title or "")))
             short_t = title[:36] + ("..." if len(title) > 36 else "")
             tb = draw.textbbox((0, 0), short_t, font=t_font)
             draw.text(
@@ -213,7 +235,7 @@ def build_hud_overlay(
             )
 
     if enable_subtitles and subtitle_text:
-        sub_font = load_font(36 if vertical_mode else 30, bold=True)
+        sub_font = load_font(36 if vertical_mode else 30, bold=True, has_khmer=bool(re.search(r"[\u1780-\u17FF]", subtitle_text or "")))
         sub_bottom = int(height * (0.82 if cta_banner else 0.93))
         draw_wrapped_text(
             draw,
@@ -315,8 +337,9 @@ def render_title_card(out_png: Path, width: int, height: int, title: str, subtit
 
     canvas = bg.convert("RGBA")
     draw = ImageDraw.Draw(canvas)
-    title_font = load_font(58 if width > height else 56, bold=True)
-    sub_font = load_font(28, bold=False)
+    has_khmer_title = bool(re.search(r"[\u1780-\u17FF]", f"{title} {subtitle}"))
+    title_font = load_font(58 if width > height else 56, bold=True, has_khmer=has_khmer_title)
+    sub_font = load_font(28, bold=False, has_khmer=has_khmer_title)
 
     draw_wrapped_text(
         draw,
@@ -361,19 +384,23 @@ def synthesize_windows_sapi(text: str, out_wav: Path):
 
 
 def synthesize_voice(text: str, out_base: Path, voice: str = BEST_LOCKED_VOICE) -> Path:
-    # Always keep the single best consistent voice
-    locked_voice = BEST_LOCKED_VOICE
+    clean_text = (text or "").strip() or "Scene continues."
+    selected_voice = (voice or BEST_LOCKED_VOICE).strip() or BEST_LOCKED_VOICE
     mp3_path = out_base.with_suffix(".mp3")
-    try:
-        asyncio.run(synthesize_edge_tts(text, mp3_path, locked_voice))
-        if mp3_path.exists() and mp3_path.stat().st_size > 512:
-            return mp3_path
-    except Exception:
-        pass
+    for candidate_voice in ([selected_voice] if selected_voice == BEST_LOCKED_VOICE else [selected_voice, BEST_LOCKED_VOICE]):
+        try:
+            asyncio.run(synthesize_edge_tts(clean_text, mp3_path, candidate_voice))
+            if mp3_path.exists() and mp3_path.stat().st_size > 512:
+                return mp3_path
+        except Exception:
+            pass
 
-    wav_path = out_base.with_suffix(".wav")
-    synthesize_windows_sapi(text, wav_path)
-    return wav_path
+    if sys.platform == "win32":
+        wav_path = out_base.with_suffix(".wav")
+        synthesize_windows_sapi(text, wav_path)
+        return wav_path
+
+    raise RuntimeError(f"Failed to synthesize voice ({selected_voice})")
 
 
 def render_flow_video_segment(
@@ -386,20 +413,36 @@ def render_flow_video_segment(
     width: int,
     height: int,
     vertical_mode: bool = False,
+    motion_mode: str = "cinematic",
+    scene_index: int = 0,
 ):
+    fade_out_st = max(0.2, duration_sec - 0.35)
+    fade_filter = f"fade=t=in:st=0:d=0.35,fade=t=out:st={fade_out_st:.2f}:d=0.35"
+
     if vertical_mode:
         bg_fg = (
             f"[0:v]split[bg][fg];"
             f"[bg]scale={width}:{height}:force_original_aspect_ratio=increase,crop={width}:{height},boxblur=20:5[b];"
             f"[fg]scale={width}:-2:force_original_aspect_ratio=decrease[f];"
             f"[b][f]overlay=(W-w)/2:(H-h)/2[base];"
-            f"[base][1:v]overlay=0:0,fps=24,format=yuv420p[v]"
+            f"[base][1:v]overlay=0:0,fps=24,{fade_filter},format=yuv420p[v]"
+        )
+    elif motion_mode in ("cinematic", "dynamic"):
+        # Subtle camera drift over Flow clip for continuous cinematic feel
+        over_w = int(width * 1.08)
+        over_h = int(height * 1.08)
+        pan_dir = 1 if (scene_index % 2 == 0) else -1
+        x_expr = f"(iw-ow)/2+({pan_dir})*(iw-ow)*0.35*min(1\\,t/{max(1.0, duration_sec):.2f})"
+        bg_fg = (
+            f"[0:v]scale={over_w}:{over_h}:force_original_aspect_ratio=increase,"
+            f"crop={width}:{height}:x='{x_expr}':y='(ih-oh)/2'[base];"
+            f"[base][1:v]overlay=0:0,fps=24,{fade_filter},format=yuv420p[v]"
         )
     else:
         bg_fg = (
             f"[0:v]scale={width}:{height}:force_original_aspect_ratio=decrease,"
             f"pad={width}:{height}:(ow-iw)/2:(oh-ih)/2:color=#07090f[base];"
-            f"[base][1:v]overlay=0:0,fps=24,format=yuv420p[v]"
+            f"[base][1:v]overlay=0:0,fps=24,{fade_filter},format=yuv420p[v]"
         )
 
     cmd = [
@@ -454,24 +497,70 @@ def render_clip_segment(
     width: int,
     height: int,
     zoom_in: bool = True,
-    motion_mode: str = "slow",
+    motion_mode: str = "cinematic",
+    scene_index: int = 0,
 ):
     fps = 24
     frames = max(48, int(math.ceil(duration_sec * fps)))
+    fade_out_st = max(0.2, duration_sec - 0.35)
+    fade_filter = f"fade=t=in:st=0:d=0.35,fade=t=out:st={fade_out_st:.2f}:d=0.35"
+
     if motion_mode == "static":
-        vf = f"scale={width}:{height}:force_original_aspect_ratio=decrease,pad={width}:{height}:(ow-iw)/2:(oh-ih)/2,fps={fps},format=yuv420p"
+        vf = f"scale={width}:{height}:force_original_aspect_ratio=decrease,pad={width}:{height}:(ow-iw)/2:(oh-ih)/2,fps={fps},{fade_filter},format=yuv420p"
     else:
-        step = "0.0014" if motion_mode == "dynamic" else "0.0007"
-        max_z = "1.14" if motion_mode == "dynamic" else "1.08"
-        if zoom_in:
-            z_expr = f"min(zoom+{step},{max_z})"
+        p = f"(on/{frames})"
+        if motion_mode == "dynamic":
+            max_z = 1.22
+            step = "0.0018"
+        elif motion_mode == "cinematic":
+            max_z = 1.18
+            step = "0.0012"
         else:
-            z_expr = f"if(lte(zoom,1.0),{max_z},max(1.0,zoom-{step}))"
+            max_z = 1.10
+            step = "0.0007"
+
+        pattern = scene_index % 7 if motion_mode in ("cinematic", "dynamic") else (0 if zoom_in else 2)
+
+        if pattern == 0:
+            # Dolly Push-In + Subtle Pan Right
+            z_expr = f"1.0+({max_z - 1.0:.3f})*{p}"
+            x_expr = f"(iw-iw/zoom)*(0.44+0.12*{p})"
+            y_expr = "(ih-ih/zoom)/2"
+        elif pattern == 1:
+            # Tracking Pan Left-to-Right
+            z_expr = f"{max_z:.2f}"
+            x_expr = f"(iw-iw/zoom)*(0.15+0.70*{p})"
+            y_expr = "(ih-ih/zoom)/2"
+        elif pattern == 2:
+            # Pull-Out + Pan Right-to-Left
+            z_expr = f"{max_z:.2f}-({max_z - 1.03:.3f})*{p}"
+            x_expr = f"(iw-iw/zoom)*(0.82-0.64*{p})"
+            y_expr = "(ih-ih/zoom)/2"
+        elif pattern == 3:
+            # Low-Angle Tilt-Up Reveal
+            z_expr = f"{max_z:.2f}"
+            x_expr = "(iw-iw/zoom)/2"
+            y_expr = f"(ih-ih/zoom)*(0.85-0.70*{p})"
+        elif pattern == 4:
+            # Establishing Tilt-Down
+            z_expr = f"{max_z:.2f}"
+            x_expr = "(iw-iw/zoom)/2"
+            y_expr = f"(ih-ih/zoom)*(0.15+0.70*{p})"
+        elif pattern == 5:
+            # Diagonal Crane Push-In
+            z_expr = f"1.0+({max_z - 1.0:.3f})*{p}"
+            x_expr = f"(iw-iw/zoom)*(0.25+0.50*{p})"
+            y_expr = f"(ih-ih/zoom)*(0.72-0.44*{p})"
+        else:
+            # Steadicam Breathing Float
+            z_expr = f"{1.10 + (max_z - 1.10) * 0.5:.3f}+0.025*sin(on*0.08)"
+            x_expr = "(iw-iw/zoom)*(0.5+0.25*sin(on*0.05))"
+            y_expr = "(ih-ih/zoom)*(0.5+0.20*cos(on*0.04))"
 
         vf = (
             f"scale={width * 2}:{height * 2},"
-            f"zoompan=z='{z_expr}':x='iw/2-(iw/zoom/2)':y='ih/2-(ih/zoom/2)':d={frames}:s={width}x{height}:fps={fps},"
-            "format=yuv420p"
+            f"zoompan=z='{z_expr}':x='{x_expr}':y='{y_expr}':d={frames}:s={width}x{height}:fps={fps},"
+            f"{fade_filter},format=yuv420p"
         )
 
     if audio_path is not None and audio_path.exists():
@@ -597,7 +686,8 @@ def main():
     render_opts = job.get("renderOptions") or {}
     enable_subtitles = render_opts.get("enableSubtitles", True) is not False
     enable_hud = render_opts.get("enableHud", True) is not False
-    motion_mode = str(render_opts.get("motionMode", "slow"))
+    motion_mode = str(render_opts.get("motionMode", "cinematic"))
+    selected_voice = str(render_opts.get("voice") or job.get("voice") or BEST_LOCKED_VOICE)
     aspect_ratio = str(render_opts.get("aspectRatio") or storyboard.get("aspectRatio") or "16:9")
     style_label = str(render_opts.get("styleLabel") or "3D Animated Story")
 
@@ -640,10 +730,10 @@ def main():
         section_label = sc.get("sectionTitle") or sc.get("act") or f"Part {part_num}"
 
         pct = 12 + int(((i + 1) / max(1, total_parts)) * 72)
-        source_mode = "Google Flow clip + Andrew Voice" if clip_paths else "Animated scene + Andrew Voice"
+        source_mode = f"Google Flow clip + {selected_voice}" if clip_paths else f"Cinematic scene + {selected_voice}"
         emit_progress(pct, f"Rendering Part {part_num}/{total_parts} ({source_mode})...")
 
-        audio_path = synthesize_voice(narration, work_dir / f"voice_{part_num:02d}", BEST_LOCKED_VOICE)
+        audio_path = synthesize_voice(narration, work_dir / f"voice_{part_num:02d}", selected_voice)
         audio_dur = probe_duration_sec(ffmpeg_path, str(audio_path))
         clip_dur = max(4.0, audio_dur + 0.45)
 
@@ -664,7 +754,8 @@ def main():
                 enable_hud=enable_hud,
             ).save(overlay_full, format="PNG")
             render_flow_video_segment(
-                ffmpeg_path, flow_clip, overlay_full, audio_path, mp4_full, clip_dur, full_w, full_h, vertical_mode=full_vertical
+                ffmpeg_path, flow_clip, overlay_full, audio_path, mp4_full, clip_dur, full_w, full_h,
+                vertical_mode=full_vertical, motion_mode=motion_mode, scene_index=i
             )
             full_segments.append(mp4_full)
 
@@ -685,7 +776,8 @@ def main():
                     enable_hud=enable_hud,
                 ).save(overlay_9x16, format="PNG")
                 render_flow_video_segment(
-                    ffmpeg_path, flow_clip, overlay_9x16, audio_path, mp4_9x16, clip_dur, 1080, 1920, vertical_mode=True
+                    ffmpeg_path, flow_clip, overlay_9x16, audio_path, mp4_9x16, clip_dur, 1080, 1920,
+                    vertical_mode=True, motion_mode=motion_mode, scene_index=i
                 )
                 short_segments.append(mp4_9x16)
                 short_accum_sec += clip_dur
@@ -708,7 +800,7 @@ def main():
                 enable_hud=enable_hud,
             )
             render_clip_segment(
-                ffmpeg_path, png_full, audio_path, mp4_full, clip_dur, full_w, full_h, zoom_in=(i % 2 == 0), motion_mode=motion_mode
+                ffmpeg_path, png_full, audio_path, mp4_full, clip_dur, full_w, full_h, zoom_in=(i % 2 == 0), motion_mode=motion_mode, scene_index=i
             )
             full_segments.append(mp4_full)
 
@@ -731,7 +823,7 @@ def main():
                     enable_hud=enable_hud,
                 )
                 render_clip_segment(
-                    ffmpeg_path, png_9x16, audio_path, mp4_9x16, clip_dur, 1080, 1920, zoom_in=(i % 2 == 0), motion_mode=motion_mode
+                    ffmpeg_path, png_9x16, audio_path, mp4_9x16, clip_dur, 1080, 1920, zoom_in=(i % 2 == 0), motion_mode=motion_mode, scene_index=i
                 )
                 short_segments.append(mp4_9x16)
                 short_accum_sec += clip_dur

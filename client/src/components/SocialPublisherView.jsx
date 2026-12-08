@@ -23,7 +23,7 @@ import {
 import { api } from '../lib/api.js';
 
 const ANIMATION_STYLE_OPTIONS = [
-  '3D Pixar-style Cinematic Animation, expressive animated characters, rich stylized lighting, vibrant colors, smooth fluid motion',
+  '3D Stylized Cinematic Animation, expressive animated characters, rich stylized lighting, vibrant colors, smooth fluid motion',
   'Japanese Anime Feature Film, Makoto Shinkai atmospheric lighting, fluid 2D animation',
   'Stylized 3D Documentary Animation, dramatic chiaroscuro lighting, rich animated textures',
   'Cyberpunk 3D Neon Animation, volumetric rain reflections, stylized futurism, smooth fluid motion',
@@ -57,7 +57,8 @@ export default function SocialPublisherView({
   const [stylePreset, setStylePreset] = useState(ANIMATION_STYLE_OPTIONS[0]);
   const [aspectRatio, setAspectRatio] = useState('16:9');
   const [clipDurationSec, setClipDurationSec] = useState(8);
-  const [motionMode, setMotionMode] = useState('slow');
+  const [motionMode, setMotionMode] = useState('cinematic');
+  const [voice, setVoice] = useState('auto');
   const [enableSubtitles, setEnableSubtitles] = useState(true);
   const [enableHud, setEnableHud] = useState(true);
   const [autoJumpNext, setAutoJumpNext] = useState(true);
@@ -237,6 +238,7 @@ export default function SocialPublisherView({
         enableSubtitles,
         enableHud,
         motionMode,
+        voice,
         youtubeLink,
         facebookLink,
         autoPostAfter,
@@ -279,7 +281,7 @@ export default function SocialPublisherView({
         serial: targetSerials[0],
         storyboardId: selectedStoryboardId || activeStoryboard?.id,
         shortDurationSec,
-        renderOptions: { enableSubtitles, enableHud, motionMode, aspectRatio }
+        renderOptions: { enableSubtitles, enableHud, motionMode, voice, aspectRatio }
       });
       onRefreshVideoJob?.();
       onToast(`Pulled ${res.pulledCount} Google Flow clip(s) — combining with Andrew voiceover!`);
@@ -688,9 +690,31 @@ export default function SocialPublisherView({
                 onChange={(e) => setMotionMode(e.target.value)}
                 className="flex-1 px-2 py-2 rounded-xl bg-black/45 border border-white/[0.1] text-white"
               >
-                <option value="slow">Slow Zoom</option>
+                <option value="cinematic">Full Cinematic</option>
                 <option value="dynamic">Dynamic</option>
+                <option value="slow">Slow Zoom</option>
                 <option value="static">Steady</option>
+              </select>
+              <select
+                value={voice}
+                onChange={(e) => setVoice(e.target.value)}
+                className="flex-1 px-2 py-2 rounded-xl bg-black/45 border border-white/[0.1] text-white"
+              >
+                <option value="auto">Auto Voice</option>
+                <option value="km-KH-SreymomNeural">Khmer (F)</option>
+                <option value="km-KH-PisethNeural">Khmer (M)</option>
+                <option value="en-US-AndrewMultilingualNeural">English (M)</option>
+                <option value="en-US-AvaMultilingualNeural">English (F)</option>
+                <option value="th-TH-PremwadeeNeural">Thai (F)</option>
+                <option value="vi-VN-HoaiMyNeural">Vietnamese (F)</option>
+                <option value="zh-CN-XiaoxiaoNeural">Chinese (F)</option>
+                <option value="ja-JP-NanamiNeural">Japanese (F)</option>
+                <option value="ko-KR-SunHiNeural">Korean (F)</option>
+                <option value="fr-FR-DeniseNeural">French (F)</option>
+                <option value="es-ES-ElviraNeural">Spanish (F)</option>
+                <option value="id-ID-GadisNeural">Indonesian (F)</option>
+                <option value="hi-IN-SwaraNeural">Hindi (F)</option>
+                <option value="ar-SA-ZariyahNeural">Arabic (F)</option>
               </select>
             </div>
           </label>

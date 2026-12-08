@@ -27,7 +27,7 @@ import {
 import { api } from '../lib/api.js';
 
 const STYLE_PRESETS = [
-  '3D Pixar-style Cinematic Animation, expressive animated characters, rich stylized lighting, vibrant colors, smooth fluid motion',
+  '3D Stylized Cinematic Animation, expressive animated characters, rich stylized lighting, vibrant colors, smooth fluid motion',
   'Japanese Anime Feature Film, Makoto Shinkai atmospheric lighting, fluid 2D animation',
   'Stylized 3D Documentary Animation, dramatic chiaroscuro lighting, rich animated textures',
   'Cyberpunk 3D Neon Animation, volumetric rain reflections, stylized futurism, smooth fluid motion',
@@ -73,7 +73,8 @@ export default function FlowStoryView({
   const [clipDurationSec, setClipDurationSec] = useState(8);
   const [style, setStyle] = useState(STYLE_PRESETS[0]);
   const [aspectRatio, setAspectRatio] = useState('16:9');
-  const [motionMode, setMotionMode] = useState('slow');
+  const [motionMode, setMotionMode] = useState('cinematic');
+  const [voice, setVoice] = useState('auto');
   const [enableSubtitles, setEnableSubtitles] = useState(true);
   const [enableHud, setEnableHud] = useState(true);
   const [characterAnchor, setCharacterAnchor] = useState('');
@@ -84,7 +85,7 @@ export default function FlowStoryView({
   const [autoJumpNext, setAutoJumpNext] = useState(true);
   const [autoExtendNext, setAutoExtendNext] = useState(true);
   const [useClipboard, setUseClipboard] = useState(false);
-  const [waitPerPartSec, setWaitPerPartSec] = useState(55);
+  const [waitPerPartSec, setWaitPerPartSec] = useState(85);
   const [startPart, setStartPart] = useState(1);
 
   const [importingFile, setImportingFile] = useState(false);
@@ -172,6 +173,9 @@ export default function FlowStoryView({
         const fetchedText = res.story.text || '';
         setTitle(fetchedTitle);
         setStoryText(fetchedText);
+        if (res.story.isSocialReference && fetchedText) {
+          setMovieIdea(fetchedText.slice(0, 400));
+        }
         if (fetchedText.trim()) {
           const sb = await onGenerateStoryboard({
             title: fetchedTitle || 'Untitled 3-Min Story',
@@ -351,14 +355,14 @@ export default function FlowStoryView({
           <form onSubmit={handleFetchUrl} className="glass-card rounded-xl p-3 space-y-2">
             <div className="text-xs font-semibold text-white flex items-center gap-1.5">
               <Link2 className="w-3.5 h-3.5 text-cyan-400" />
-              1A. Fetch Story From Link
+              1A. Refer From YouTube / TikTok / Social / Link
             </div>
             <div className="flex gap-1.5">
               <input
                 type="url"
                 value={storyUrl}
                 onChange={(e) => setStoryUrl(e.target.value)}
-                placeholder="https://en.wikipedia.org/wiki/..."
+                placeholder="YouTube, TikTok, Instagram, Reddit, or Wikipedia URL..."
                 className="flex-1 min-w-0 px-2.5 py-1.5 rounded-lg bg-black/40 border border-white/[0.1] text-xs text-white placeholder-slate-500 focus:outline-none focus:border-cyan-400"
               />
               <button
@@ -487,7 +491,7 @@ export default function FlowStoryView({
               </label>
             </div>
 
-            <div className="grid grid-cols-3 gap-2 text-[11px] text-slate-300 items-center">
+            <div className="grid grid-cols-2 gap-2 text-[11px] text-slate-300 items-center">
               <label className="space-y-1">
                 <span className="text-slate-400 block">Camera Motion</span>
                 <select
@@ -495,12 +499,41 @@ export default function FlowStoryView({
                   onChange={(e) => setMotionMode(e.target.value)}
                   className="w-full px-2 py-1 rounded-lg bg-black/40 border border-white/[0.1] text-white"
                 >
+                  <option value="cinematic">Full Cinematic (Pan/Tilt/Zoom)</option>
+                  <option value="dynamic">Dynamic Motion</option>
                   <option value="slow">Slow Zoom</option>
-                  <option value="dynamic">Dynamic Zoom</option>
                   <option value="static">Steady Frame</option>
                 </select>
               </label>
-              <label className="flex items-center gap-1.5 pt-4 cursor-pointer">
+              <label className="space-y-1">
+                <span className="text-slate-400 block">Voice / Language</span>
+                <select
+                  value={voice}
+                  onChange={(e) => setVoice(e.target.value)}
+                  className="w-full px-2 py-1 rounded-lg bg-black/40 border border-white/[0.1] text-white"
+                >
+                  <option value="auto">Auto (Match Video/Text)</option>
+                  <option value="km-KH-SreymomNeural">Khmer — Sreymom (Female)</option>
+                  <option value="km-KH-PisethNeural">Khmer — Piseth (Male)</option>
+                  <option value="en-US-AndrewMultilingualNeural">English — Andrew (Male)</option>
+                  <option value="en-US-AvaMultilingualNeural">English — Ava (Female)</option>
+                  <option value="th-TH-PremwadeeNeural">Thai — Premwadee (Female)</option>
+                  <option value="th-TH-NiwatNeural">Thai — Niwat (Male)</option>
+                  <option value="vi-VN-HoaiMyNeural">Vietnamese — HoaiMy (Female)</option>
+                  <option value="vi-VN-NamMinhNeural">Vietnamese — NamMinh (Male)</option>
+                  <option value="zh-CN-XiaoxiaoNeural">Chinese — Xiaoxiao (Female)</option>
+                  <option value="ja-JP-NanamiNeural">Japanese — Nanami (Female)</option>
+                  <option value="ko-KR-SunHiNeural">Korean — SunHi (Female)</option>
+                  <option value="fr-FR-DeniseNeural">French — Denise (Female)</option>
+                  <option value="es-ES-ElviraNeural">Spanish — Elvira (Female)</option>
+                  <option value="id-ID-GadisNeural">Indonesian — Gadis (Female)</option>
+                  <option value="hi-IN-SwaraNeural">Hindi — Swara (Female)</option>
+                  <option value="ar-SA-ZariyahNeural">Arabic — Zariyah (Female)</option>
+                </select>
+              </label>
+            </div>
+            <div className="flex items-center gap-4 text-[11px] text-slate-300">
+              <label className="flex items-center gap-1.5 cursor-pointer">
                 <input
                   type="checkbox"
                   checked={enableSubtitles}
@@ -509,7 +542,7 @@ export default function FlowStoryView({
                 />
                 Subtitles
               </label>
-              <label className="flex items-center gap-1.5 pt-4 cursor-pointer">
+              <label className="flex items-center gap-1.5 cursor-pointer">
                 <input
                   type="checkbox"
                   checked={enableHud}
@@ -758,7 +791,7 @@ export default function FlowStoryView({
                     onClick={() =>
                       onRenderStoryboardVideo?.({
                         storyboard: activeStoryboard,
-                        renderOptions: { enableSubtitles, enableHud, motionMode, aspectRatio }
+                        renderOptions: { enableSubtitles, enableHud, motionMode, voice, aspectRatio }
                       })
                     }
                     className="flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-emerald-500/20 hover:bg-emerald-500/35 border border-emerald-400/35 text-emerald-200 font-semibold cursor-pointer"
@@ -775,7 +808,7 @@ export default function FlowStoryView({
                       onCombineFlowClips?.({
                         serial: activeDevice.serial,
                         storyboard: activeStoryboard,
-                        renderOptions: { enableSubtitles, enableHud, motionMode, aspectRatio }
+                        renderOptions: { enableSubtitles, enableHud, motionMode, voice, aspectRatio }
                       })
                     }
                     className="flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-amber-500/15 hover:bg-amber-500/25 border border-amber-400/35 text-amber-200 font-semibold cursor-pointer disabled:opacity-40"

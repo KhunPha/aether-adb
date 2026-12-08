@@ -6,6 +6,45 @@ import { MEDIA_DIR, probeVideoInfo, resolveFfmpegPath } from './videoProcessor.j
 
 export const BEST_LOCKED_VOICE = 'en-US-AndrewMultilingualNeural';
 
+export const VOICE_PRESETS = [
+  { id: 'auto', label: 'Auto (Match Video / Text Language)' },
+  { id: 'km-KH-SreymomNeural', label: 'Khmer — Sreymom (Female)' },
+  { id: 'km-KH-PisethNeural', label: 'Khmer — Piseth (Male)' },
+  { id: 'en-US-AndrewMultilingualNeural', label: 'English — Andrew (Male)' },
+  { id: 'en-US-AvaMultilingualNeural', label: 'English — Ava (Female)' },
+  { id: 'th-TH-PremwadeeNeural', label: 'Thai — Premwadee (Female)' },
+  { id: 'th-TH-NiwatNeural', label: 'Thai — Niwat (Male)' },
+  { id: 'vi-VN-HoaiMyNeural', label: 'Vietnamese — HoaiMy (Female)' },
+  { id: 'vi-VN-NamMinhNeural', label: 'Vietnamese — NamMinh (Male)' },
+  { id: 'zh-CN-XiaoxiaoNeural', label: 'Chinese — Xiaoxiao (Female)' },
+  { id: 'ja-JP-NanamiNeural', label: 'Japanese — Nanami (Female)' },
+  { id: 'ko-KR-SunHiNeural', label: 'Korean — SunHi (Female)' },
+  { id: 'fr-FR-DeniseNeural', label: 'French — Denise (Female)' },
+  { id: 'es-ES-ElviraNeural', label: 'Spanish — Elvira (Female)' },
+  { id: 'id-ID-GadisNeural', label: 'Indonesian — Gadis (Female)' },
+  { id: 'hi-IN-SwaraNeural', label: 'Hindi — Swara (Female)' },
+  { id: 'ar-SA-ZariyahNeural', label: 'Arabic — Zariyah (Female)' }
+];
+
+export function detectVoiceForText(text = '', preferredVoice = 'auto') {
+  const pref = String(preferredVoice || 'auto').trim();
+  if (pref && pref !== 'auto') {
+    return pref;
+  }
+  const sample = String(text || '');
+  if (/[\u1780-\u17FF]/.test(sample)) return 'km-KH-SreymomNeural';
+  if (/[\u0E00-\u0E7F]/.test(sample)) return 'th-TH-PremwadeeNeural';
+  if (/[\u3040-\u30FF]/.test(sample)) return 'ja-JP-NanamiNeural';
+  if (/[\uAC00-\uD7AF]/.test(sample)) return 'ko-KR-SunHiNeural';
+  if (/[\u4E00-\u9FFF]/.test(sample)) return 'zh-CN-XiaoxiaoNeural';
+  if (/[\u0600-\u06FF]/.test(sample)) return 'ar-SA-ZariyahNeural';
+  if (/[\u0900-\u097F]/.test(sample)) return 'hi-IN-SwaraNeural';
+  if (/[ăâđêôơưàáảãạằắẳẵặầấẩẫậèéẻẽẹềếểễệìíỉĩịòóỏõọồốổỗộờớởỡợùúủũụừứửữựỳýỷỹỵ]/i.test(sample)) {
+    return 'vi-VN-HoaiMyNeural';
+  }
+  return BEST_LOCKED_VOICE;
+}
+
 export class StoryVideoRenderer extends EventEmitter {
   constructor() {
     super();
@@ -74,6 +113,15 @@ export class StoryVideoRenderer extends EventEmitter {
     const shortOutPath = path.join(MEDIA_DIR, `${safeSlug}_TikTokShort_${jobId}.mp4`);
     const jobJsonPath = path.join(workDir, 'job.json');
 
+    const sampleText = [
+      storyboard.title,
+      storyboard.storyText,
+      storyboard.scenes?.[0]?.narration
+    ]
+      .filter(Boolean)
+      .join(' ');
+    const resolvedVoice = detectVoiceForText(sampleText, renderOptions.voice || 'auto');
+
     await fs.writeFile(
       jobJsonPath,
       JSON.stringify(
@@ -82,13 +130,14 @@ export class StoryVideoRenderer extends EventEmitter {
           workDir,
           fullOutPath,
           shortOutPath,
-          voice: BEST_LOCKED_VOICE,
+          voice: resolvedVoice,
           shortDurationSec,
           clipPaths,
           renderOptions: {
             enableSubtitles: renderOptions.enableSubtitles !== false,
             enableHud: renderOptions.enableHud !== false,
-            motionMode: renderOptions.motionMode || 'slow',
+            motionMode: renderOptions.motionMode || 'cinematic',
+            voice: resolvedVoice,
             aspectRatio: storyboard.aspectRatio || renderOptions.aspectRatio || '16:9',
             styleLabel: String(storyboard.style || '3D Animation').split(',')[0].trim()
           },
@@ -101,7 +150,19 @@ export class StoryVideoRenderer extends EventEmitter {
     );
 
     const scriptPath = path.resolve(import.meta.dirname, '../../scripts/render_story_video.py');
-    const pythonCmd = process.env.PYTHON_BIN || 'python';
+    const venvPython = path.resolve(
+      import.meta.dirname,
+      process.platform === 'win32' ? '../../.venv/Scripts/python.exe' : '../../.venv/bin/python3'
+    );
+    let pythonCmd = process.env.PYTHON_BIN || (process.platform === 'win32' ? 'python' : 'python3');
+    if (!process.env.PYTHON_BIN) {
+      try {
+        const st = await fs.stat(venvPython);
+        if (st.isFile()) pythonCmd = venvPython;
+      } catch {
+        // use system python
+      }
+    }
 
     const state = {
       jobId,

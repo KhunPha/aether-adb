@@ -249,9 +249,10 @@ export function getDefaultSettings() {
   return {
     adbPath: '',
     mumuManagerPath: '',
-    defaultFps: 2,
+    defaultFps: 10,
     autoRefreshAfterAction: true,
     autoConnectMuMu: true,
+    autoConnectEmulators: true,
     defaultScrollDistancePct: 50,
     defaultScrollDurationMs: 380,
     autoInstallPlayStore: true,

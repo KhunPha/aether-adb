@@ -384,7 +384,23 @@ export class AdbClient extends EventEmitter {
     const target = String(hostPort || '').trim();
     if (!target) throw new Error('Host:port is required');
     const { stdout } = await this.exec(['connect', target], { timeout: 10000 });
+    const out = String(stdout).trim();
+    if (/failed to connect|unable to connect|cannot connect|connection refused/i.test(out)) {
+      throw new Error(out);
+    }
+    return out;
+  }
+
+  async reconnectOffline() {
+    const { stdout } = await this.exec(['reconnect', 'offline'], { silent: true, timeout: 8000 });
     return String(stdout).trim();
+  }
+
+  async restartServer() {
+    await this.exec(['kill-server'], { timeout: 6000 }).catch(() => {});
+    await new Promise((r) => setTimeout(r, 300));
+    const { stdout } = await this.exec(['start-server'], { timeout: 10000 });
+    return String(stdout || 'ADB server restarted').trim();
   }
 
   async disconnect(hostPort) {
@@ -408,6 +424,67 @@ export class AdbClient extends EventEmitter {
     }
     const summary = await this.getDeviceSummary(serial);
     return summary.resolution;
+  }
+
+  async captureRawScreencap(serial) {
+    const { stdout } = await this.exec(['exec-out', 'screencap'], {
+      serial,
+      silent: true,
+      encoding: 'buffer',
+      timeout: 8000,
+      maxBuffer: 48 * 1024 * 1024
+    });
+    if (!Buffer.isBuffer(stdout) || stdout.length < 16) {
+      throw new Error('Device returned empty raw screencap');
+    }
+    const width = stdout.readUInt32LE(0);
+    const height = stdout.readUInt32LE(4);
+    const format = stdout.readUInt32LE(8);
+    if (!width || !height || width > 8192 || height > 8192 || format !== 1) {
+      throw new Error(`Unsupported raw screencap header: ${width}x${height} fmt=${format}`);
+    }
+    const pixelBytes = width * height * 4;
+    let headerLen = 0;
+    if (stdout.length === pixelBytes + 12) {
+      headerLen = 12;
+    } else if (stdout.length === pixelBytes + 16) {
+      headerLen = 16;
+    } else {
+      throw new Error(`Raw screencap size mismatch: got ${stdout.length}, expected ${pixelBytes + 12}`);
+    }
+    return {
+      format: 'rgba',
+      width,
+      height,
+      buffer: stdout.subarray(headerLen)
+    };
+  }
+
+  async captureFastFrame(serial) {
+    const isLocalFast =
+      serial.startsWith('127.0.0.1:') ||
+      serial.startsWith('localhost:') ||
+      serial.startsWith('emulator-') ||
+      serial.startsWith('192.168.240.');
+
+    if (isLocalFast && this.rawScreencapDisabled?.has(serial) !== true) {
+      try {
+        return await this.captureRawScreencap(serial);
+      } catch {
+        if (!this.rawScreencapDisabled) this.rawScreencapDisabled = new Set();
+        this.rawScreencapDisabled.add(serial);
+      }
+    }
+
+    const png = await this.captureScreenshot(serial);
+    const width = png.length >= 24 ? png.readUInt32BE(16) : 1080;
+    const height = png.length >= 24 ? png.readUInt32BE(20) : 1920;
+    return {
+      format: 'png',
+      width,
+      height,
+      buffer: png
+    };
   }
 
   async captureScreenshot(serial) {

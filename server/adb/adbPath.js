@@ -1,4 +1,5 @@
 import fs from 'node:fs/promises';
+import os from 'node:os';
 import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
 import path from 'node:path';
@@ -39,20 +40,47 @@ export async function resolveAdbPath(preferredPath = '') {
     return fromPath;
   }
 
-  const localAppData = process.env.LOCALAPPDATA || '';
-  const candidates = [
-    path.join(localAppData, 'Android', 'Sdk', 'platform-tools', 'adb.exe'),
-    'C:\\Program Files\\Netease\\MuMuPlayer\\nx_main\\adb.exe',
-    'C:\\Program Files\\Netease\\MuMuPlayerGlobal-12.0\\shell\\adb.exe',
-    'C:\\Program Files\\Netease\\MuMuPlayer-12.0\\shell\\adb.exe',
-    'D:\\Program Files\\Netease\\MuMuPlayer\\nx_main\\adb.exe',
-    'C:\\platform-tools\\adb.exe',
-    'C:\\adb\\adb.exe'
-  ];
+  const home = os.homedir();
+  const androidHome = process.env.ANDROID_HOME || process.env.ANDROID_SDK_ROOT || '';
 
-  for (const candidate of candidates) {
-    if (await fileExists(candidate)) {
-      return candidate;
+  if (process.platform === 'win32') {
+    const localAppData = process.env.LOCALAPPDATA || '';
+    const candidates = [
+      androidHome ? path.join(androidHome, 'platform-tools', 'adb.exe') : '',
+      path.join(localAppData, 'Android', 'Sdk', 'platform-tools', 'adb.exe'),
+      'C:\\Program Files\\Netease\\MuMuPlayer\\nx_main\\adb.exe',
+      'C:\\Program Files\\Netease\\MuMuPlayerGlobal-12.0\\shell\\adb.exe',
+      'C:\\Program Files\\Netease\\MuMuPlayer-12.0\\shell\\adb.exe',
+      'D:\\Program Files\\Netease\\MuMuPlayer\\nx_main\\adb.exe',
+      'C:\\LDPlayer\\LDPlayer9\\adb.exe',
+      'C:\\LDPlayer\\LDPlayer4.0\\adb.exe',
+      'C:\\Program Files\\BlueStacks_nxt\\HD-Adb.exe',
+      'C:\\Program Files (x86)\\Nox\\bin\\nox_adb.exe',
+      'C:\\platform-tools\\adb.exe',
+      'C:\\adb\\adb.exe'
+    ].filter(Boolean);
+
+    for (const candidate of candidates) {
+      if (await fileExists(candidate)) {
+        return candidate;
+      }
+    }
+  } else {
+    const candidates = [
+      androidHome ? path.join(androidHome, 'platform-tools', 'adb') : '',
+      path.join(home, 'Android', 'Sdk', 'platform-tools', 'adb'),
+      path.join(home, 'android-sdk', 'platform-tools', 'adb'),
+      '/usr/bin/adb',
+      '/usr/local/bin/adb',
+      '/snap/bin/adb',
+      '/opt/android-sdk/platform-tools/adb',
+      '/opt/genymobile/genymotion/tools/adb'
+    ].filter(Boolean);
+
+    for (const candidate of candidates) {
+      if (await fileExists(candidate)) {
+        return candidate;
+      }
     }
   }
 
@@ -62,6 +90,10 @@ export async function resolveAdbPath(preferredPath = '') {
 export async function resolveMuMuManagerPath(preferredPath = '') {
   if (preferredPath && (await fileExists(preferredPath))) {
     return preferredPath;
+  }
+
+  if (process.platform !== 'win32') {
+    return null;
   }
 
   const candidates = [

@@ -15,7 +15,7 @@ const execFileAsync = promisify(execFile);
 
 test('bundled ffmpeg trims and converts landscape video into 9:16 TikTok short cut', async () => {
   const ffmpeg = await resolveFfmpegPath();
-  assert.ok(ffmpeg, 'Bundled ffmpeg.exe should resolve');
+  assert.ok(ffmpeg, 'Bundled or system ffmpeg should resolve');
 
   const tmpDir = await fs.mkdtemp(path.join(os.tmpdir(), 'aether-ff-'));
   const fullMp4 = path.join(tmpDir, 'full.mp4');
